@@ -206,10 +206,12 @@ application-level authorization on top (Ed25519 authorized-keys in tunnel-rs and
 flextunnel, the VPN handshake in ezvpn), so transport identity and access control
 stay independent.
 
-Each program pins a fixed QUIC ALPN, which keeps incompatible peers from
-completing a handshake at all. That ALPN is internal to the end-to-end encrypted
-connection and is never seen by a relay or an HTTP proxy in front of one — see
-[iroh-relay-connection-trace.md](iroh-relay-connection-trace.md).
+Each program defines its own QUIC ALPN. ezvpn includes its protocol version in
+the ALPN. flextunnel uses a fixed label for each connection mode and checks the
+protocol version in its application handshake. The client advertises its ALPN
+in the QUIC Initial handshake, whose contents can be read by a relay that
+forwards the packets. Application data remains encrypted end to end. See
+[RFC 9001, section 7](https://www.rfc-editor.org/rfc/rfc9001.html#section-7).
 
 ## Performance characteristics
 

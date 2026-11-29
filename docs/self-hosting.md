@@ -27,9 +27,10 @@ startup began or a probe last took a relay out of the map (13 s and 16 s with
 QUIC address discovery on and direct paths enabled, to cover iroh's 3 s QAD
 probe timeout per net report; only taking a relay out restarts the window), with any probe still running then waited for first. A startup timeout does not by
 itself mean that every relay failed its probe. A dead backup relay is therefore loud at startup but not fatal, so
-watch the logs: a relay list that is only half up has no failover left. Plan
-your relay list accordingly (at least two distinct relays; a single relay is accepted as reduced-redundancy mode, with a startup warning and no failover), and
-configure **both sides with the full list** — see the warning in
+watch the logs for degraded redundancy. **One custom relay is enough.**
+Failover requires at least two distinct relays. A single-relay configuration
+logs a warning about reduced redundancy. Configure **both sides with the full list**.
+See the warning in
 [relays-and-address-lookup.md](relays-and-address-lookup.md#custom-relays)
 and [relay-failover.md](relay-failover.md).
 

@@ -76,12 +76,10 @@ discovery off there is no published record to fall back on.
 > recover from, the shared failover moves it after 60 s. See
 > [relay-failover.md](relay-failover.md).
 
-A custom relay set should hold **at least two distinct relays**: failover is
-the reason the relay list exists. A single relay is accepted as
-**reduced-redundancy mode** (`RelayConfig::is_single_relay`), for deployments
-that run only one: it works, and `RelayConfig::log_status` warns at startup,
-but there is nothing to fail over to. While that relay is down, new off-LAN
-dials and connections that run only through it fail; the endpoint keeps
+**One custom relay is enough.** In this configuration,
+`RelayConfig::log_status` warns at startup about reduced redundancy. Failover
+requires at least two distinct relays. While a deployment's only relay is down,
+new off-LAN dials and connections that run only through it fail; the endpoint keeps
 running, connections on a direct path continue, and a process that starts
 during the outage fails to start.
 
@@ -341,7 +339,7 @@ builder.
 | [flexaccess-iroh] | `src/relay.rs`, `src/endpoint.rs`, `src/relay_failover.rs`, `src/relay_health.rs`, `e2e/` | `RelayConfig` (two or more custom relays, or one in reduced-redundancy mode), the per-relay probe, the base builder (`endpoint_builder` + `EndpointOptions`), `create_endpoint` (binds with every relay, runs the probe beside the endpoint and takes the relays that fail it out of the live relay map, returns the probe in `CreatedEndpoint`), the in-place home-relay failover (restores them), the e2e suites for all of it, and the on-demand `/healthz` relay health check (feature `relay-health`) |
 | [tunnel-rs] | `src/iroh_mode/endpoint.rs` | `mf/4` ALPN, transport tuning, user-facing `--relay-only` + sequential relay failover dial; `mdns` on |
 | [ezvpn] | `src/transport/endpoint.rs`, `src/transport/paths.rs` | VPN ALPN, transport tuning, bounded connect; `mdns` off; iroh fork via `[patch.crates-io]`; shows the crate's `/healthz` relay health check in its status UIs |
-| [flextunnel] | `crates/flextunnel-core/src/transport/endpoint.rs`, `.../transport/paths.rs` | three ALPNs + native allowlist hook; the client's rebuildable endpoint (`ClientEndpoint`, its own since the crate dropped rebuilds); `mdns` on (crate compiles it out on iOS); outbound bridges attach the same relay hints; shows the crate's `/healthz` relay health check in its status UIs |
+| [flextunnel] | `crates/flextunnel-core/src/transport/endpoint.rs`, `.../transport/paths.rs` | regular and quick-mode ALPNs, with a native endpoint allowlist for quick mode. Each client's destinations attach the configured relay hints. The client can rebuild its endpoint (`ClientEndpoint`). mDNS is enabled except on iOS. Status views show the crate's `/healthz` relay health check. |
 
 The `/healthz` status check (`relay_health`, used by ezvpn and flextunnel) is a
 *different* thing from the startup probe: it runs only when a status snapshot is
