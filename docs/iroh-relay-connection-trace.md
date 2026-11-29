@@ -139,12 +139,11 @@ that is decided in step 5 of `ClientBuilder::connect()` above.
 ## Manual verification
 
 To check that a relay URL accepts the WebSocket upgrade without running the
-full e2e test. `--no-alpn` is a curl flag that disables the TLS ALPN extension
+full e2e test, use curl. `--no-alpn` disables the TLS ALPN extension
 on the HTTPS connection, matching what the iroh relay client sends. This TLS
-ALPN (h2 vs http/1.1 negotiation with the proxy/edge) is unrelated to each
-program's fixed QUIC ALPN (`mf/4` in tunnel-rs, and its own in ezvpn and
-flextunnel), which identifies the peer-to-peer protocol inside the end-to-end
-encrypted QUIC connection and is never seen by the relay or Cloudflare:
+ALPN negotiates HTTP with the proxy or edge. The separate QUIC ALPN identifies
+the peer-to-peer protocol and appears in the QUIC Initial handshake. See
+[Encryption stack](nat-traversal-and-transport.md#encryption-stack).
 
 ```bash
 # Should return 101 Switching Protocols
