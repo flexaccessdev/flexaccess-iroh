@@ -221,6 +221,45 @@ which means the per-relay startup probe validates it: a relay that rejects the
 token never comes online, is named in a warning and taken out of the relay map,
 and startup fails once no relay accepts it.
 
+## Relay URLs (`relay_urls`, iroh-relay 1.6.0 and later)
+
+iroh 1.6.0 and iroh-relay 1.6.0 add relay protocol v3, in which a client signs
+the relay's challenge together with the URL it dialed, so that a malicious
+relay cannot replay the signature to another relay. The relay accepts such a
+signature only for a URL in its `relay_urls`:
+
+```toml
+# Every public URL clients dial this relay at.
+relay_urls = ["https://relay.example.com/"]
+```
+
+Without `relay_urls` the relay logs `no relay_urls configured, relay protocol
+v3 is disabled` and serves v2 as before, so every setup in this guide keeps
+working unchanged on 1.6.0. When it is unset, iroh-relay derives it from
+`tls.hostname` (`https://<hostname>/`, with the `https_bind_addr` port when
+that is not 443), but not with `--dev` and not for a plain-HTTP relay: the
+Cloudflare Tunnel setup above stays on v2 until `relay_urls` is set.
+
+Once it is set, **list every URL clients dial**. URLs are compared in a
+canonical form: `wss://` equals `https://`, and the hostname's case, a trailing
+dot and a default port do not matter; everything else does. A second hostname
+for the same relay, a port other than the default (a port forward, say) and a
+path prefix each need an entry of their own.
+
+A client that dials a URL the relay does not list is denied, and the programs
+report it as `authentication denied by the relay (signature invalid)`. The
+auth token is not the cause: a rejected token reads `not authorized`. Checked
+on 2026-12-03 with iroh-relay 1.6.0: a tokenless relay with
+`relay_urls = ["http://127.0.0.1:<port>/"]` served a client configured with
+that URL and denied one configured with `http://localhost:<port>`.
+
+The URL is checked in the challenge-response handshake, the one a client falls
+back to when TLS does not reach the relay itself: a plain-HTTP relay, or one
+behind a front that terminates TLS, such as a Cloudflare Tunnel. A relay that
+terminates TLS itself authenticates a client from the TLS session first
+(iroh-relay 1.6.0, `protos/handshake.rs`), and that path does not consult
+`relay_urls`.
+
 ## Verifying a relay
 
 **End to end, with tunnel-rs** (the reference relay-only path — this exercises a

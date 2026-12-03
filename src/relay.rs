@@ -423,10 +423,16 @@ pub(crate) async fn probe_relay(
 
 /// Why a relay in `status` is not connected, for logs and errors (without the
 /// URL). An authentication denial is called out on its own: unlike a
-/// connection failure it does not clear up by retrying with the same token.
+/// connection failure it does not clear up by retrying with the same
+/// settings. A relay denies a client over its auth token, and (relay protocol
+/// v3, iroh-relay 1.6.0) over the URL it dialed when the relay's `relay_urls`
+/// do not list it, so the hint names both.
 pub(crate) fn relay_failure(status: &RelayStatus) -> String {
     if let Some(reason) = status.auth_denied_reason() {
-        format!("authentication denied by the relay ({reason}); check the relay auth token")
+        format!(
+            "authentication denied by the relay ({reason}); check the relay auth token, and \
+             that the relay's relay_urls list the URL it is dialed at"
+        )
     } else if let Some(e) = status.last_error() {
         format!("disconnected ({e:#})")
     } else {
