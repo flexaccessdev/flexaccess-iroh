@@ -47,8 +47,8 @@ with exactly the version this crate does.
 
 ## iroh version policy
 
-This crate requires `iroh` as a **range** — currently `>=1.5.0, <1.6.0` —
-never an exact pin. Cargo resolves one `iroh` 1.5.x per consumer workspace and
+This crate requires `iroh` as a **range** — currently `>=1.6.0, <1.7.0` —
+never an exact pin. Cargo resolves one `iroh` 1.6.x per consumer workspace and
 this crate compiles against whatever that is. The obligation on this side is
 to only use APIs present in the minimum version; CI builds against it.
 
@@ -65,7 +65,7 @@ the consumer's **root** manifest, and depend on the crates.io version:
 
 ```toml
 [dependencies]
-iroh = "1.5.0"
+iroh = "1.6.0"
 
 [patch.crates-io]
 iroh = { git = "https://github.com/<you>/iroh.git", branch = "<fork-branch>" }
