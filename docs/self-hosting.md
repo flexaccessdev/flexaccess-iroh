@@ -260,11 +260,12 @@ forward from 443 to another `https_bind_addr` port, say), or where clients use
 another hostname, the derived URL is not the public one, and a client that
 authenticates by challenge (see below) is denied. Set `relay_urls` explicitly
 whenever the public URLs differ from the derived ones. Nothing is derived
-with `--dev`, without a `[tls]` section, or without `tls.hostname`. Only then,
-with no list configured and none derived, does the relay log `no relay_urls
-configured, relay protocol v3 is disabled` and serve v2 as before. The
-Cloudflare Tunnel setup above is such a relay: it stays on v2 until
-`relay_urls` is set.
+with `--dev`, without a `[tls]` section, without `tls.hostname`, or with
+`https_bind_addr` on port 0 (a port the system picks, so the relay does not
+know its public one). Only then, with no list configured and none derived,
+does the relay log `no relay_urls configured, relay protocol v3 is disabled`
+and serve v2 as before. The Cloudflare Tunnel setup above is such a relay: it
+stays on v2 until `relay_urls` is set.
 
 The URL is checked in the challenge-response handshake only, the one a client
 falls back to when TLS does not reach the relay itself: a plain-HTTP relay, or
@@ -319,16 +320,24 @@ failover, and starting during an outage, see
 disables the TLS ALPN extension, matching what the iroh relay client sends:
 
 ```bash
-# Should return 101 Switching Protocols
+# Should return 101 Switching Protocols, with the relay protocol version the
+# relay selected in the response's sec-websocket-protocol header
 curl -v --no-alpn \
   -H "Connection: Upgrade" \
   -H "Upgrade: websocket" \
   -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
   -H "Sec-WebSocket-Version: 13" \
-  -H "Sec-WebSocket-Protocol: iroh-relay-v2, iroh-relay-v1" \
+  -H "Sec-WebSocket-Protocol: iroh-relay-v3, iroh-relay-v2, iroh-relay-v1" \
   -H "Authorization: Bearer $IROH_RELAY_TOKEN" \
   https://relay.example.com/relay
 ```
+
+The offer is the one an iroh 1.6.0 client makes. The relay answers
+`sec-websocket-protocol: iroh-relay-v3` when it has
+[relay URLs](#relay-urls-relay_urls-iroh-relay-160-and-later) and
+`iroh-relay-v2` when it has none. A relay that requires v3 answers `426 Upgrade
+Required` to an offer without `iroh-relay-v3` (checked on 2026-12-03 with
+iroh-relay 1.6.0).
 
 > [!IMPORTANT]
 > **A 101 does not mean your token was accepted.** This checks the HTTP and
