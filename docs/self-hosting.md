@@ -221,6 +221,75 @@ which means the per-relay startup probe validates it: a relay that rejects the
 token never comes online, is named in a warning and taken out of the relay map,
 and startup fails once no relay accepts it.
 
+## Relay URLs (`relay_urls`, iroh-relay 1.6.0 and later)
+
+iroh 1.6.0 and iroh-relay 1.6.0 add relay protocol v3, in which a client signs
+the relay's challenge together with the URL it dialed, so that a malicious
+relay cannot replay the signature to another relay. The relay accepts such a
+signature only for a URL in its `relay_urls`. The setting needs iroh-relay
+1.6.0, so upgrade the relay first:
+
+```bash
+cargo install iroh-relay --version 1.6.0 --features server
+```
+
+```toml
+# Every public URL clients dial this relay at. At the top level of the file,
+# above any table header such as [tls]: below one it is read as a field of
+# that table and ignored.
+relay_urls = ["https://relay.example.com/"]
+```
+
+The relay still serves v1 and v2 beside v3, so listing its URLs does not by
+itself make it refuse a replayed signature. A relay that must refuse them
+requires v3, also at the top level and only with URLs configured or derived:
+
+```toml
+min_protocol_version = "iroh-relay-v3"
+```
+
+That rejects every client without v3, which is any program built on iroh
+before 1.6.0.
+
+The relay offers v3 only when it has such a list. When `relay_urls` is unset,
+iroh-relay derives one from `tls.hostname` (`https://<hostname>/`, with the
+`https_bind_addr` port when that is not 443), so a relay with `tls.hostname`
+set negotiates v3 on 1.6.0 with no further configuration. The derived port is
+the one the relay binds, not the one clients dial: where they differ (a port
+forward from 443 to another `https_bind_addr` port, say), or where clients use
+another hostname, the derived URL is not the public one, and a client that
+authenticates by challenge (see below) is denied. Set `relay_urls` explicitly
+whenever the public URLs differ from the derived ones. Nothing is derived
+with `--dev`, without a `[tls]` section, without `tls.hostname`, or with
+`https_bind_addr` on port 0 (a port the system picks, so the relay does not
+know its public one). Only then, with no list configured and none derived,
+does the relay log `no relay_urls configured, relay protocol v3 is disabled`
+and serve v2 as before. The Cloudflare Tunnel setup above is such a relay: it
+stays on v2 until `relay_urls` is set.
+
+The URL is checked in the challenge-response handshake only, the one a client
+falls back to when TLS does not reach the relay itself: a plain-HTTP relay, or
+one behind a front that terminates TLS, such as a Cloudflare Tunnel. A relay
+that terminates TLS itself authenticates a client from the TLS session first
+(iroh-relay 1.6.0, `protos/handshake.rs`), and when that succeeds `relay_urls`
+is not consulted. A browser client cannot authenticate that way and always
+takes the challenge.
+
+Where the URL is checked, **list every URL clients dial**. URLs are compared
+in a canonical form made of scheme, host, port and path: `wss://` equals
+`https://` and `ws://` equals `http://`, and the hostname's case, a trailing
+dot on it, a default port and a trailing slash on the path do not matter.
+Userinfo, a query and a fragment are not compared at all. A second hostname
+for the same relay, a port other than the default (a port forward, say) and a
+path prefix each need an entry of their own.
+
+A client whose URL fails that check is denied, and the programs report it as
+`authentication denied by the relay (signature invalid)`. The auth token is
+not the cause: a rejected token reads `not authorized`. Checked on 2026-12-03
+with iroh-relay 1.6.0: a tokenless plain-HTTP relay with
+`relay_urls = ["http://127.0.0.1:<port>/"]` served a client configured with
+that URL and denied one configured with `http://localhost:<port>`.
+
 ## Verifying a relay
 
 **End to end, with tunnel-rs** (the reference relay-only path — this exercises a
@@ -251,16 +320,24 @@ failover, and starting during an outage, see
 disables the TLS ALPN extension, matching what the iroh relay client sends:
 
 ```bash
-# Should return 101 Switching Protocols
+# Should return 101 Switching Protocols, with the relay protocol version the
+# relay selected in the response's sec-websocket-protocol header
 curl -v --no-alpn \
   -H "Connection: Upgrade" \
   -H "Upgrade: websocket" \
   -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
   -H "Sec-WebSocket-Version: 13" \
-  -H "Sec-WebSocket-Protocol: iroh-relay-v2, iroh-relay-v1" \
+  -H "Sec-WebSocket-Protocol: iroh-relay-v3, iroh-relay-v2, iroh-relay-v1" \
   -H "Authorization: Bearer $IROH_RELAY_TOKEN" \
   https://relay.example.com/relay
 ```
+
+The offer is the one an iroh 1.6.0 client makes. The relay answers
+`sec-websocket-protocol: iroh-relay-v3` when it has
+[relay URLs](#relay-urls-relay_urls-iroh-relay-160-and-later) and
+`iroh-relay-v2` when it has none. A relay that requires v3 answers `426 Upgrade
+Required` to an offer without `iroh-relay-v3` (checked on 2026-12-03 with
+iroh-relay 1.6.0).
 
 > [!IMPORTANT]
 > **A 101 does not mean your token was accepted.** This checks the HTTP and

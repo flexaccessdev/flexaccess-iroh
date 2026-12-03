@@ -133,7 +133,7 @@ probe has finished in each address family it tried.
 
 Probing a relay that does not serve it is not free. iroh does not pick a home
 relay until its QAD probes finish, and a probe to a relay with nothing on UDP
-7842 waits out the probe timeout: **3 s on iroh 1.5** (`PROBES_TIMEOUT`,
+7842 waits out the probe timeout: **3 s on iroh 1.6** (`PROBES_TIMEOUT`,
 net_report). When too few replies come back to stop early (none of the relays
 serves QAD, say, or one of two does not and the other replies over IPv4
 alone), or when no IPv6 probe finishes although enough IPv4 replies are in,
@@ -224,39 +224,39 @@ relay connection until its net report's QAD probes are done, so on 10 s alone
 a relay that connects late in its probe's window would pass the probe and
 still fail the start. From the start that is one report (13 s). After a relay
 is taken out it is two (16 s): iroh runs one report at a time, so the map
-change waits behind the report already running, which may still home the
-endpoint on a relay just taken out, and any later change joins the one
-queued. A relay-only endpoint, or one with QAD off, gets 10 s. An application
-that binds an endpoint itself and waits on `online()` without the probe (a
-mid-session rebuild, say) gets the one-report window from
-`relay::online_timeout`. The default relays serve QAD too, so an endpoint on
-them with IP transports also gets 13 s, at startup as well.
+change waits behind the report already running, which cannot home the
+endpoint on a relay just taken out and so may leave it without a home relay,
+and any later change joins the one queued. A relay-only endpoint, or one with
+QAD off, gets 10 s. An application that binds an endpoint itself and waits on
+`online()` without the probe (a mid-session rebuild, say) gets the one-report
+window from `relay::online_timeout`. The default relays serve QAD too, so an
+endpoint on them with IP transports also gets 13 s, at startup as well.
 
-**Known limitation (iroh 1.5).** iroh's queue holds one pending report and
+**Known limitation (iroh 1.6).** iroh's queue holds one pending report and
 keeps only the latest reason for it, so a port-mapping update (or the
 periodic refresh) that lands while a report is running replaces a queued
-relay-map change. The report that then runs is incremental, not full, and
-neither of its outcomes is checked against the relay map. With QAD on, it
-keeps the QAD connections it already has (on an IPv4-only host it may probe
-nothing else), so a relay the probe just took out stays preferred while it
-still answers QAD. With QAD off, it plans no probes at all once an earlier
-report has latencies, and an empty report keeps the current home relay.
-Either way the endpoint can stay homed on the relay just taken out, and the
-start times out although a remaining relay passed its probe. It re-homes
-later: with QAD off at the next periodic report (every 20–26 s), which probes
-the map again after an empty one, and with QAD on at the next full report,
-about 5 minutes later. A longer window does not help, and QAD off
-does not avoid it. The fix belongs in iroh's report queue, which should not
-let a later reason replace a queued full refresh; as of 2026-11-26 that is
-unreported upstream, and iroh's `main` still queues this way.
+relay-map change. The report that then runs is incremental, not full. With
+QAD on, it keeps the QAD connections it already has (on an IPv4-only host it
+may probe nothing else), so it still prefers a relay the probe just took out
+while that relay answers QAD. With QAD off, it plans no probes at all once an
+earlier report has latencies, and comes back empty. Neither homes the
+endpoint on the relay just taken out: iroh drops a preferred relay that is
+not in the relay map, and an empty report does not fall back to a home relay
+that has left it. But neither homes it on a remaining relay, so the endpoint
+is left without a home relay, offline, and the start times out although a
+remaining relay passed its probe. It gets a home relay later: with QAD off at
+the next periodic report (every 20–26 s), which probes the map again after an
+empty one, and with QAD on at the next full report, about 5 minutes later. A
+longer window does not help, and QAD off does not avoid it. The fix belongs
+in iroh's report queue, which should not let a later reason replace a queued
+full refresh; as of 2026-12-03 that is unreported upstream, and iroh's `main`
+still queues this way.
 
-iroh commit [`4c12b0f`](https://github.com/n0-computer/iroh/commit/4c12b0f7bc8560117beb4940d3fbea94a0f88680)
-("give up the home relay when it leaves the relay map", on `main` after
-v1.5.0 and not yet released) narrows this without closing it: a report no
-longer prefers a relay outside the map, and an empty one no longer falls back
-to a home relay that has left it. With it, the endpoint no longer homes on
-the relay just taken out, but an overwritten refresh still leaves it without
-a home relay, and offline, until the same later report.
+iroh 1.6.0 narrowed this without closing it (commit
+[`4c12b0f`](https://github.com/n0-computer/iroh/commit/4c12b0f7bc8560117beb4940d3fbea94a0f88680),
+"give up the home relay when it leaves the relay map"). On iroh 1.5 both
+outcomes of the incremental report kept the endpoint homed on the relay just
+taken out; since 1.6.0 it is offline instead until the same later report.
 
 `create_endpoint` returns as soon as the endpoint is online, so on healthy
 relays the probe costs the start nothing: it used to run ahead of the bind and

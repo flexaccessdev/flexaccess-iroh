@@ -24,7 +24,7 @@ use tokio::time::Instant;
 /// online before that is treated as a relay connectivity failure.
 pub const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long iroh 1.5 waits for its QUIC address discovery (QAD) probes
+/// How long iroh 1.6 waits for its QUIC address discovery (QAD) probes
 /// (`PROBES_TIMEOUT` in its net_report, private to iroh): the longest a net
 /// report holds an endpoint's home relay back on QAD.
 ///
@@ -221,7 +221,7 @@ impl RelayConfig {
     /// On (the default), every relay is in the relay map exactly as iroh has
     /// it, QAD on UDP 7842 at the URL's host included, and iroh does the rest:
     /// a relay whose QAD is down for a while can hold a full net report back
-    /// by up to iroh's own probe timeout (3 s on iroh 1.5), as it does in
+    /// by up to iroh's own probe timeout (3 s on iroh 1.6), as it does in
     /// iroh.
     ///
     /// Off, no relay is probed for QAD at all. For relays that cannot serve
@@ -423,10 +423,16 @@ pub(crate) async fn probe_relay(
 
 /// Why a relay in `status` is not connected, for logs and errors (without the
 /// URL). An authentication denial is called out on its own: unlike a
-/// connection failure it does not clear up by retrying with the same token.
+/// connection failure it does not clear up by retrying with the same
+/// settings. A relay denies a client over its auth token, and (relay protocol
+/// v3, iroh-relay 1.6.0) over the URL it dialed when the relay's `relay_urls`
+/// do not list it, so the hint names both.
 pub(crate) fn relay_failure(status: &RelayStatus) -> String {
     if let Some(reason) = status.auth_denied_reason() {
-        format!("authentication denied by the relay ({reason}); check the relay auth token")
+        format!(
+            "authentication denied by the relay ({reason}); check the relay auth token, and \
+             that the relay's relay_urls list the URL it is dialed at"
+        )
     } else if let Some(e) = status.last_error() {
         format!("disconnected ({e:#})")
     } else {

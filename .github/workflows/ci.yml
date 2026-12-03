@@ -66,7 +66,7 @@ jobs:
     name: e2e (local relays)
     runs-on: ubuntu-latest
     env:
-      IROH_RELAY_VERSION: "1.5.0"
+      IROH_RELAY_VERSION: "1.6.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -81,7 +81,9 @@ jobs:
           key: iroh-relay-${{ runner.os }}-${{ env.IROH_RELAY_VERSION }}
       - name: Install iroh-relay
         if: steps.relay-cache.outputs.cache-hit != 'true'
-        run: cargo install iroh-relay --version "$IROH_RELAY_VERSION" --features server --locked
+        # --force: on a version bump the build cache above restores the
+        # previous version's binary, which cargo does not overwrite by itself.
+        run: cargo install iroh-relay --version "$IROH_RELAY_VERSION" --features server --locked --force
       - name: Build the harness
         run: cargo build --example e2e
       - name: Auth + connectivity (custom relays)
