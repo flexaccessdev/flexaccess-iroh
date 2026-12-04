@@ -200,7 +200,7 @@ struct ClientArgs {
     /// Client authentication key file (flexaccess-keys format).
     #[arg(long)]
     private_key_file: PathBuf,
-    /// The fingerprint of the server's key (`SHA256:...`), as `server` logs
+    /// The fingerprint of the server's key (`SHA384:...`), as `server` logs
     /// it: the server's proof must check out against it.
     #[arg(long, env = "E2E_SERVER_FINGERPRINT")]
     server_fingerprint: Fingerprint,

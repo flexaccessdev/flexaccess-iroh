@@ -3,7 +3,7 @@
 //!
 //! Key management lives in
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys): the
-//! `mldsa87-sec:` / `mldsa87-pub:` token format, `SHA256:` fingerprints, key
+//! `mldsa87-sec:` / `mldsa87-pub:` token format, `SHA384:` fingerprints, key
 //! files, authorized-keys parsing, and the `generate-auth-key` /
 //! `show-auth-key` CLI. Reading key files is the application's job (with
 //! `flexaccess_keys::load_private_key` and
@@ -27,7 +27,7 @@
 //! 1. The server, as soon as it accepts a connection, sends its public key and
 //!    its proof ([`ServerKey::sign_session`]).
 //! 2. The client checks them against the server key it pinned, usually as a
-//!    `SHA256:` [`Fingerprint`] ([`verify_server_session_signature`]), and
+//!    `SHA384:` [`Fingerprint`] ([`verify_server_session_signature`]), and
 //!    closes the connection if they fail — *before* it sends anything else,
 //!    its own proof included, so an impostor learns nothing, not even which
 //!    client key is calling.

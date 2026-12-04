@@ -170,7 +170,7 @@ ok=0
 if [[ "$rc" -ne 4 ]]; then
     note "client exited with $rc instead of server-unverified status 4"; ok=1
 fi
-if ! grep -q "Server authentication failed: key SHA256:[A-Za-z0-9_-]* is not $OTHER_FINGERPRINT" "$WORK/client_pin.log"; then
+if ! grep -q "Server authentication failed: key SHA384:[A-Za-z0-9_-]* is not $OTHER_FINGERPRINT" "$WORK/client_pin.log"; then
     note "client did not report the unpinned server key"; ok=1
 fi
 if grep -q "Authenticated as" "$WORK/client_pin.log"; then
@@ -200,7 +200,7 @@ fi
 if grep -q "Authenticated as" "$WORK/client_unlisted.log"; then
     note "client with an unlisted key authenticated"; ok=1
 fi
-if ! grep -Eq "Rejected client [0-9a-f]+: key SHA256:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
+if ! grep -Eq "Rejected client [0-9a-f]+: key SHA384:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
     note "server did not log the unauthorized key"; ok=1
 fi
 [[ "$ok" -eq 0 ]] || dump_log "$WORK/client_unlisted.log"

@@ -17,7 +17,7 @@ below are the CNSA 2.0 ones that advisory names.
 | Traffic encryption of a connection whose dialer offers only AES-128-GCM | AES-128-GCM, SHA-256: iroh requires the provider to carry it, so an acceptor cannot refuse it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | QUIC Initial packets | AES-128-GCM under keys derived from public values (RFC 9001); protects no secret | QUIC | n/a |
 | Server authentication: the proof | ML-DSA-87 signature of the TLS session's exported keying material, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
-| Server authentication: the pin that selects the trusted key | SHA-256 fingerprint of the server's public key; CNSA 2.0 lists SHA-384 and SHA-512 | [flexaccess-keys] | **no** |
+| Server authentication: the pin that selects the trusted key | SHA-384 fingerprint of the server's public key | [flexaccess-keys] | yes |
 | Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key on the server's authorized-keys file, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
 | Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519: routing only, no authentication rests on it | iroh | **no** |
 | Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; [`auth`](../src/auth.rs) refuses any proof on such a session, so a client sends nothing over it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
@@ -84,7 +84,7 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
 1. The server sends its public key and proof as soon as it accepts the
    connection.
 2. The client checks them against the server key it pinned — in practice the
-   50-character `SHA256:` fingerprint, which the server's operator reads with
+   71-character `SHA384:` fingerprint, which the server's operator reads with
    `flexaccess-keys show-auth-key --fingerprint` — and closes the connection if
    they fail, before sending anything, its own proof included.
 3. The client sends its public key and proof; the server checks it and its
@@ -100,13 +100,8 @@ server's endpoint id, but not the server's proof, so the client sends it
 nothing.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
-
-The pin is a SHA-256 fingerprint, the one hash here CNSA 2.0 does not list:
-it names SHA-384 and SHA-512. Forging a server key that matches a pin is a
-second preimage of SHA-256, about 2^128 work even with Grover's algorithm, so
-this is a gap against the profile rather than a known attack. Closing it means
-a SHA-384 fingerprint in [flexaccess-keys], a change of its format not made
-yet.
+The pin is SHA-384, the CNSA 2.0 hash: forging a server key that matches one is
+a second preimage of SHA-384. A `SHA256:` fingerprint is not a pin.
 
 ## Not yet upgradable (advisory step 6)
 
