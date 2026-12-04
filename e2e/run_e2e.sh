@@ -5,10 +5,14 @@
 # Runs the e2e harness (examples/e2e) as a server and several clients through
 # real relays and checks, in order:
 #
+#   0. a client pinning another server key refuses the server: it exits with
+#      the server-unverified status (4) and sends the server nothing, not even
+#      its own proof (QUIC counts zero stream frames sent)
 #   1. a client whose key is not in the server's authorized keys is refused:
 #      it exits with the auth status (3), sees the explicit rejection, never
-#      authenticates, and the server logs why
-#   2. an authorized client connects, proves its key (the endpoint-bound
+#      authenticates, and the server logs why, naming the key by fingerprint
+#   2. an authorized client connects, checks the server's proof against the
+#      pinned fingerprint, proves its own key (the mutual session-bound
 #      transcript of flexaccess_iroh::auth), and gets its message echoed
 #   3. a second client with the SAME key does the same from a DISTINCT
 #      ephemeral iroh identity (the auth key is the credential, never the
@@ -155,6 +159,32 @@ record() {
 }
 
 # ---------------------------------------------------------------------------
+# 0. A client pinning another server key refuses the server
+# ---------------------------------------------------------------------------
+log "[server-pin] a client pinning another server key sends the server nothing"
+OTHER_FINGERPRINT="$("$BIN" keygen "other server" --private-key-file "$WORK/other-server.key" --fingerprint)"
+rc=0
+E2E_SERVER_FINGERPRINT="$OTHER_FINGERPRINT" \
+    run_client "$WORK/client_pin.log" "$WORK/client.key" "should-not-send" || rc=$?
+ok=0
+if [[ "$rc" -ne 4 ]]; then
+    note "client exited with $rc instead of server-unverified status 4"; ok=1
+fi
+if ! grep -q "Server authentication failed: key SHA384:[A-Za-z0-9_-]* is not $OTHER_FINGERPRINT" "$WORK/client_pin.log"; then
+    note "client did not report the unpinned server key"; ok=1
+fi
+if grep -q "Authenticated as" "$WORK/client_pin.log"; then
+    note "client authenticated to an unpinned server"; ok=1
+fi
+# Counted by the client's QUIC stack, not by what reached the server: any
+# byte of a proof or payload written before the pin check is a stream frame.
+if ! grep -q "Sent the unverified server 0 stream frames" "$WORK/client_pin.log"; then
+    note "client sent stream data to the unverified server"; ok=1
+fi
+[[ "$ok" -eq 0 ]] || dump_log "$WORK/client_pin.log"
+record server-pin "$ok"
+
+# ---------------------------------------------------------------------------
 # 1. An unlisted key is rejected
 # ---------------------------------------------------------------------------
 log "[unlisted-key] a key missing from authorized_keys is rejected"
@@ -170,7 +200,7 @@ fi
 if grep -q "Authenticated as" "$WORK/client_unlisted.log"; then
     note "client with an unlisted key authenticated"; ok=1
 fi
-if ! grep -Eq "Rejected client [0-9a-f]+: key ed25519-pub:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
+if ! grep -Eq "Rejected client [0-9a-f]+: key SHA384:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
     note "server did not log the unauthorized key"; ok=1
 fi
 [[ "$ok" -eq 0 ]] || dump_log "$WORK/client_unlisted.log"

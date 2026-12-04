@@ -202,9 +202,12 @@ graph TB
 Endpoint identity is the TLS identity: the `EndpointId` is an Ed25519 public
 key, so dialing an ID authenticates the peer as a side effect of the handshake.
 That authenticates the *endpoint*, not the user — each program layers its own
-application-level authorization on top (Ed25519 authorized-keys in tunnel-rs and
-flextunnel, the VPN handshake in ezvpn), so transport identity and access control
-stay independent.
+application-level authorization on top (ML-DSA-87 authorized-keys in tunnel-rs
+and flextunnel, the VPN handshake in ezvpn), so transport identity and access
+control stay independent. The Ed25519 identity is not post-quantum; the key
+exchange is (ML-KEM-1024), and the shared auth transcript authenticates both
+sides with ML-DSA-87 over the TLS session rather than the endpoint id, so the
+endpoint id only routes; see [cryptography.md](cryptography.md).
 
 Each program defines its own QUIC ALPN, and a peer that offers a different one
 does not complete the handshake. ezvpn includes its protocol version in the

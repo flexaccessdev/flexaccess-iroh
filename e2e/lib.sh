@@ -180,6 +180,16 @@ server_endpoint_id() {
     sed -nE 's/.*EndpointId: ([0-9a-f]+).*/\1/p' "$1" | head -1
 }
 
+# The server's ML-DSA-87 key, which every suite's server proves to each
+# client, and its fingerprint, which every client pins. Exported, so the
+# harness's `server` and `client` read them (E2E_SERVER_KEY_FILE,
+# E2E_SERVER_FINGERPRINT) without each suite passing them.
+"$BIN" keygen "e2e server" --private-key-file "$WORK/server.key" --fingerprint \
+    >"$WORK/server.fingerprint" || die "writing the server key failed"
+export E2E_SERVER_KEY_FILE="$WORK/server.key"
+E2E_SERVER_FINGERPRINT="$(cat "$WORK/server.fingerprint")"
+export E2E_SERVER_FINGERPRINT
+
 # Write a client key named $1 to $2 and append its entry to $3 (optional).
 keygen() {
     local comment="$1" private_key_file="$2" authorized_keys="${3:-}"
