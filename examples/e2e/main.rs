@@ -3,12 +3,15 @@
 //!
 //! It is deliberately not an application. A `server` binds an endpoint with
 //! the shared builder, runs the shared home-relay failover beside its accept
-//! loop, and answers each connection with the session-bound auth transcript
-//! from [`flexaccess_iroh::auth`] followed by an echo of the client's message,
-//! then echoes every further stream the client opens. A `client` builds an
-//! ephemeral endpoint the same way, dials the server through the configured
-//! relays, proves its key, and exits `0` on a clean echo or
-//! [`EXIT_AUTH_REJECTED`] when the server refuses the key; with `--hold-secs`
+//! loop, and answers each connection with the mutual auth transcript from
+//! [`flexaccess_iroh::auth`] — its own proof first, then a check of the
+//! client's — followed by an echo of the client's message, then echoes every
+//! further stream the client opens. A `client` builds an ephemeral endpoint the
+//! same way, dials the server through the configured relays, checks the
+//! server's proof against the pinned fingerprint before sending anything,
+//! proves its own key, and exits `0` on a clean echo, [`EXIT_AUTH_REJECTED`]
+//! when the server refuses the key, or [`EXIT_SERVER_UNVERIFIED`] when the
+//! server's proof fails; with `--hold-secs`
 //! it keeps the authenticated connection open and echoes again every few
 //! seconds, logging the path each echo ran over, so a script can watch a live
 //! connection through a relay outage. It logs how long its endpoint took to
@@ -20,18 +23,20 @@
 //!
 //! The remaining subcommands are the test fixtures the relay-failover suite
 //! needs, kept in Rust so the suite depends on nothing but `cargo` and
-//! `iroh-relay`: `keygen` writes a client key in the shared format, `fake-relay`
+//! `iroh-relay`: `keygen` writes a key in the shared format, `fake-relay`
 //! is a relay that answers net-report probes but refuses relay connections,
 //! `delay-proxy` makes a relay measurably slower, and `pick-port` allocates
 //! free localhost ports.
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use flexaccess_iroh::auth::{ClientKey, verify_session_signature};
+use flexaccess_iroh::auth::{
+    ClientKey, ServerKey, verify_client_session_signature, verify_server_session_signature,
+};
 use flexaccess_iroh::endpoint::{
     CreatedEndpoint, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
 };
-use flexaccess_iroh::flexaccess_keys::{self, AuthorizedKeys, PrivateKey, PublicKey};
+use flexaccess_iroh::flexaccess_keys::{self, AuthorizedKeys, Fingerprint, PrivateKey, PublicKey};
 use flexaccess_iroh::relay::RelayConfig;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig};
@@ -47,19 +52,24 @@ use tokio::net::{TcpListener, TcpStream};
 /// The harness's own ALPN; no product speaks it.
 const ALPN: &[u8] = b"flexaccess-iroh/e2e/1";
 
-/// The harness's domain-separation context for the auth transcript.
-const AUTH_CONTEXT: &[u8] = b"flexaccess-iroh-e2e-client-auth-v1";
+/// The harness's domain-separation context for the auth transcript, both
+/// directions.
+const AUTH_CONTEXT: &[u8] = b"flexaccess-iroh-e2e-auth-v1";
 
 /// Client exit status when the server rejects its authentication key.
 const EXIT_AUTH_REJECTED: u8 = 3;
 
+/// Client exit status when the server's proof does not check out against the
+/// pinned fingerprint; the client sent nothing to it.
+const EXIT_SERVER_UNVERIFIED: u8 = 4;
+
 /// Upper bound on one request or response; the protocol is two short lines.
 const MAX_MESSAGE: usize = 64 * 1024;
 
-/// Allowance for the auth line on top of [`MAX_MESSAGE`] in the first request:
-/// an ML-DSA-87 public-key token (3468 bytes), a space, a base64url signature
-/// (6170 bytes) and a newline are 9640 bytes, so it never eats into the
-/// message.
+/// Allowance for an auth line (the server's proof, or the client's on top of
+/// [`MAX_MESSAGE`] in the first request): an ML-DSA-87 public-key token (3468
+/// bytes), a space, a base64url signature (6170 bytes) and a newline are 9640
+/// bytes, so it never eats into the message.
 const MAX_AUTH_LINE: usize = 16 * 1024;
 
 /// How long a server waits for a client to close after answering it.
@@ -78,7 +88,7 @@ enum Command {
     Server(ServerArgs),
     /// Dial a server, prove the client key, and check one echo.
     Client(ClientArgs),
-    /// Write a client authentication key in the shared flexaccess-keys format.
+    /// Write an authentication key in the shared flexaccess-keys format.
     Keygen(KeygenArgs),
     /// A relay that answers net-report probes (`GET /ping`) but refuses
     /// relay connections (404 on everything else).
@@ -170,6 +180,10 @@ struct ServerArgs {
     /// Authorized-keys file (flexaccess-keys format).
     #[arg(long)]
     authorized_keys: PathBuf,
+    /// The server's own key file (flexaccess-keys format), proved to every
+    /// client; its fingerprint is logged at startup.
+    #[arg(long, env = "E2E_SERVER_KEY_FILE")]
+    server_key_file: PathBuf,
     /// The server identity as a base64 32-byte iroh secret key. A fresh
     /// identity is generated when absent; either way the EndpointId is logged.
     #[arg(long, env = "E2E_SERVER_SECRET", hide_env_values = true)]
@@ -186,6 +200,10 @@ struct ClientArgs {
     /// Client authentication key file (flexaccess-keys format).
     #[arg(long)]
     private_key_file: PathBuf,
+    /// The fingerprint of the server's key (`SHA256:...`), as `server` logs
+    /// it: the server's proof must check out against it.
+    #[arg(long, env = "E2E_SERVER_FINGERPRINT")]
+    server_fingerprint: Fingerprint,
     /// Payload the server must echo back (a single line).
     #[arg(long, default_value = "hello")]
     message: String,
@@ -217,6 +235,9 @@ struct KeygenArgs {
     /// Append the key's authorized-keys entry to this file.
     #[arg(long)]
     authorized_keys: Option<PathBuf>,
+    /// Print the key's fingerprint instead of its authorized-keys entry.
+    #[arg(long)]
+    fingerprint: bool,
 }
 
 #[tokio::main]
@@ -267,6 +288,10 @@ async fn run_server(args: ServerArgs) -> Result<()> {
             args.authorized_keys.display()
         );
     }
+    let server_key: ServerKey = flexaccess_keys::load_private_key(&args.server_key_file)
+        .map_err(anyhow::Error::from)?
+        .into();
+    info!("Server key fingerprint: {}", server_key.fingerprint());
     let relay_config = args.relay.resolve()?;
     let secret = match &args.secret {
         Some(secret) => parse_secret(secret)?,
@@ -281,9 +306,9 @@ async fn run_server(args: ServerArgs) -> Result<()> {
         create_endpoint(&relay_config, builder, &PendingCloses::new()).await?;
     info!("Waiting for clients to connect");
 
-    let authorized = Arc::new(authorized);
+    let auth = Arc::new((server_key, authorized));
     let outcome = tokio::select! {
-        outcome = accept_loop(&endpoint, &authorized) => outcome,
+        outcome = accept_loop(&endpoint, &auth) => outcome,
         () = fail_over_home_relay(&endpoint, &relay_config, &relays) => Ok(()),
     };
     endpoint.close().await;
@@ -300,11 +325,12 @@ fn parse_secret(encoded: &str) -> Result<SecretKey> {
     SecretKey::try_from(&bytes[..]).context("--secret must decode to 32 bytes")
 }
 
-async fn accept_loop(endpoint: &Endpoint, authorized: &Arc<AuthorizedKeys>) -> Result<()> {
+async fn accept_loop(endpoint: &Endpoint, auth: &Arc<(ServerKey, AuthorizedKeys)>) -> Result<()> {
     while let Some(incoming) = endpoint.accept().await {
-        let authorized = Arc::clone(authorized);
+        let auth = Arc::clone(auth);
         tokio::spawn(async move {
-            if let Err(e) = serve(incoming, &authorized).await {
+            let (server_key, authorized) = &*auth;
+            if let Err(e) = serve(incoming, server_key, authorized).await {
                 warn!("Connection failed: {e:#}");
             }
         });
@@ -312,11 +338,23 @@ async fn accept_loop(endpoint: &Endpoint, authorized: &Arc<AuthorizedKeys>) -> R
     bail!("the endpoint stopped accepting connections")
 }
 
-/// The first stream carries the auth line and the message to echo; every
-/// later stream on the same authenticated connection is echoed as is.
-async fn serve(incoming: Incoming, authorized: &AuthorizedKeys) -> Result<()> {
+/// The server's proof goes out first, on a stream of its own; the client's
+/// first stream carries its auth line and the message to echo; every later
+/// stream on the same authenticated connection is echoed as is.
+async fn serve(
+    incoming: Incoming,
+    server_key: &ServerKey,
+    authorized: &AuthorizedKeys,
+) -> Result<()> {
     let conn: Connection = incoming.await.context("accepting connection")?;
     let remote = conn.remote_id();
+    let proof = server_key.sign_session(AUTH_CONTEXT, &conn)?;
+    let mut proof_stream = conn.open_uni().await.context("opening proof stream")?;
+    proof_stream
+        .write_all(format!("{} {proof}\n", server_key.public_str()).as_bytes())
+        .await
+        .context("sending proof")?;
+    proof_stream.finish().context("finishing proof")?;
     let (mut send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
     let request = recv
         .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
@@ -386,7 +424,7 @@ fn authenticate(
     let public: PublicKey = public
         .parse()
         .map_err(|e| format!("invalid public key: {e}"))?;
-    if !verify_session_signature(&public, AUTH_CONTEXT, conn, signature) {
+    if !verify_client_session_signature(&public, AUTH_CONTEXT, conn, signature) {
         return Err(format!("invalid signature for {}", public.fingerprint()));
     }
     match authorized.comment(&public) {
@@ -469,6 +507,15 @@ async fn exchange(
         args.server_id,
         describe_paths(&conn)
     );
+
+    // The server's proof first: nothing, not even this client's proof, goes
+    // to a server that cannot show it holds the pinned key.
+    if let Err(reason) = authenticate_server(&conn, &args.server_fingerprint, timeout).await {
+        error!("Server authentication failed: {reason:#}");
+        conn.close(0u32.into(), b"server unverified");
+        return Ok(ExitCode::from(EXIT_SERVER_UNVERIFIED));
+    }
+    info!("Server authenticated as {}", args.server_fingerprint);
 
     let signature = key.sign_session(AUTH_CONTEXT, &conn)?;
     let request = format!("{} {signature}\n{}\n", key.public_str(), args.message);
@@ -631,6 +678,36 @@ fn describe_addr(addr: &TransportAddr) -> String {
 // fixtures
 // ---------------------------------------------------------------------------
 
+/// Read the server's `<public-key> <proof>` line from the first stream it
+/// opens and check it against `pinned`.
+async fn authenticate_server(
+    conn: &Connection,
+    pinned: &Fingerprint,
+    timeout: Duration,
+) -> Result<()> {
+    let mut stream = tokio::time::timeout(timeout, conn.accept_uni())
+        .await
+        .context("no proof from the server")?
+        .context("accepting the proof stream")?;
+    let line = stream
+        .read_to_end(MAX_AUTH_LINE)
+        .await
+        .context("reading the proof")?;
+    let line = String::from_utf8(line).context("proof is not UTF-8")?;
+    let mut fields = line.split_whitespace();
+    let (Some(public), Some(proof), None) = (fields.next(), fields.next(), fields.next()) else {
+        bail!("malformed proof line");
+    };
+    let public: PublicKey = public.parse().map_err(anyhow::Error::from)?;
+    if !verify_server_session_signature(pinned, &public, AUTH_CONTEXT, conn, proof) {
+        bail!(
+            "key {} is not {pinned}, or its proof is invalid",
+            public.fingerprint()
+        );
+    }
+    Ok(())
+}
+
 fn keygen(args: KeygenArgs) -> Result<()> {
     let key = PrivateKey::generate().map_err(anyhow::Error::from)?;
     let key_file = key
@@ -650,7 +727,11 @@ fn keygen(args: KeygenArgs) -> Result<()> {
         use std::io::Write;
         writeln!(file, "{entry}")?;
     }
-    println!("{entry}");
+    if args.fingerprint {
+        println!("{}", key.public_key().fingerprint());
+    } else {
+        println!("{entry}");
+    }
     Ok(())
 }
 

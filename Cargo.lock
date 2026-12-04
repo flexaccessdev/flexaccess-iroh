@@ -850,8 +850,8 @@ dependencies = [
 
 [[package]]
 name = "flexaccess-keys"
-version = "0.0.3"
-source = "git+https://github.com/flexaccessdev/flexaccess-keys?tag=v0.0.3#c1c48357dccd25ed6f210c12a8f38cee30a751bd"
+version = "0.0.4"
+source = "git+https://github.com/flexaccessdev/flexaccess-keys?tag=v0.0.4#6acf7f0436df9c864a41d71388d6450a2d40da44"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

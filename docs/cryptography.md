@@ -16,15 +16,19 @@ below are the CNSA 2.0 ones that advisory names.
 | Traffic encryption of those connections | AES-256-GCM, SHA-384: each offers it first, and the acceptor follows the dialer's order | [`crypto::crypto_provider`](../src/crypto.rs) | yes |
 | Traffic encryption of a connection whose dialer offers only AES-128-GCM | AES-128-GCM, SHA-256: iroh requires the provider to carry it, so an acceptor cannot refuse it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | QUIC Initial packets | AES-128-GCM under keys derived from public values (RFC 9001); protects no secret | QUIC | n/a |
-| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material; as strong as that session's key exchange | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
-| Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519 | iroh | **no** |
-| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
+| Server authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key the client pinned by its `SHA256:` fingerprint | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
+| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key on the server's authorized-keys file | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
+| Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519: routing only, no authentication rests on it | iroh | **no** |
+| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; a client never uses such a session, since only an impostor picks X25519 and it cannot pass the server proof | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | Key exchange of the TLS to a relay, DNS-over-HTTPS and pkarr servers | X25519, when the server offers nothing better | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 
 Peer data never depends on the relay's TLS: a relayed connection is the same
 end-to-end QUIC connection as a direct one, and the relay forwards its
-already-encrypted packets. Store-now-decrypt-later of peer traffic is
-therefore closed by the ML-KEM-1024 key exchange alone, relay or not.
+already-encrypted packets. Nor does it depend on how the peer was found: mDNS,
+DNS and pkarr only find addresses, and a connection to an address found any way
+is the same QUIC session, so turning any of them off changes no cryptography.
+Store-now-decrypt-later of peer traffic is closed by the ML-KEM-1024 key
+exchange alone; impersonation, by the mutual ML-DSA-87 proofs.
 
 ## Key exchange: required, not preferred
 
@@ -58,20 +62,36 @@ iroh offers no way to read which group a connection negotiated
 ([iroh#4195]); the requirement is enforced by the provider, as n0 recommends,
 not checked after the fact.
 
-## Authentication: bound to the session, not the endpoint id
+## Authentication: mutual, bound to the session, not the endpoint id
 
-The client signs the TLS exporter output of its connection (label
-`EXPORTER-flexaccess-auth`, the application's context as exporter context)
-with its ML-DSA-87 key. That value is unique to one TLS session, so the
-signature verifies on that connection only: a captured handshake replayed on
-another connection fails, and so does one relayed by an endpoint in the middle,
-whose two connections have two sessions.
+Each side signs the TLS exporter output of the connection with its ML-DSA-87
+key, under its own label (`EXPORTER-flexaccess-auth-server`,
+`EXPORTER-flexaccess-auth-client`) and the application's context as exporter
+context. That value is unique to one TLS session, so a proof verifies on that
+connection only: a captured handshake replayed on another connection fails,
+and so does one relayed by an endpoint in the middle, whose two connections
+have two sessions. The two labels keep a proof from ever passing in the other
+direction.
 
-Signing the endpoint id instead, as this crate did before and as n0 suggests
-for a post-quantum identity layer in the [iroh#4532] discussion, ties the
-proof to iroh's Ed25519 identity: an attacker able to forge Ed25519 can pose as
-the client's endpoint id and replay the signature. Binding to the session
-removes that dependency.
+The order matters, and [`auth`](../src/auth.rs) documents it for applications:
+
+1. The server sends its public key and proof as soon as it accepts the
+   connection.
+2. The client checks them against the server key it pinned — in practice the
+   50-character `SHA256:` fingerprint, which the server's operator reads with
+   `flexaccess-keys show-auth-key --fingerprint` — and closes the connection if
+   they fail, before sending anything, its own proof included.
+3. The client sends its public key and proof; the server checks it and its
+   authorized-keys file before serving anything.
+
+Signing the endpoint id instead, as this crate once did and as n0 suggests for
+a post-quantum identity layer in the [iroh#4532] discussion, ties the proof to
+iroh's Ed25519 identity: an attacker able to forge Ed25519 can pose as an
+endpoint id and replay the signature. And checking only the dialed endpoint id,
+as iroh does, lets that attacker pose as the server. With both proofs bound to
+the session, an Ed25519 forger can still complete a TLS handshake under the
+server's endpoint id, but not the server's proof, so the client sends it
+nothing.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 
@@ -80,9 +100,11 @@ Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 - **Endpoint identity is Ed25519.** iroh has no other identity algorithm and
   does not plan crypto agility; n0 intends a new major version with a new
   identity algorithm before Ed25519 is practically broken ([iroh#4532]). Until
-  then, nothing this crate authenticates rests on it: client authentication is
-  ML-DSA-87 over the session. Server authentication to the client still is the
-  dialed `EndpointId`.
+  then, it only routes: both directions of authentication are ML-DSA-87 over
+  the session. An attacker able to forge Ed25519 could still claim a server's
+  endpoint id at a relay or on the network and take its connections — denial of
+  service and metadata (who dials whom), never peer data or a successful
+  impersonation.
 - **Relay, DNS-over-HTTPS and pkarr TLS use X25519.** It carries no peer
   data, but it does carry metadata — which endpoint ids use which relay — and,
   for custom relays with a token, the shared relay bearer token, sent as
@@ -91,9 +113,10 @@ Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
   for as long as the token stays valid; rotating the token limits that window.
   Closing it needs either relays that speak ML-KEM or an iroh that takes a
   separate provider for these connections.
-- **A dial to a peer not built with this crate can be X25519**, and the
-  session binding of [`auth`](../src/auth.rs) on it is then only as strong as
-  X25519. Every connection between two endpoints of this crate is ML-KEM-1024.
+- **A dial can complete X25519** with an endpoint that picks it. A server of
+  this crate never does, so a client of this crate only gets such a session
+  from an impostor, whose server proof fails before the client sends anything.
+  A program that dials without checking a server proof has no such guard.
 - **AES-128-GCM can be negotiated** by a dialer that offers nothing else,
   because iroh requires the provider to carry it for QUIC Initial packets.
   Between two endpoints of this crate the traffic cipher is AES-256-GCM.
@@ -108,6 +131,40 @@ limited to TLS 1.2, or to P-256 / P-384 key exchange, refuses the handshake, so
 the startup probe and the `relay-health` check fail against an otherwise
 healthy relay. Upstream `iroh-relay` and Cloudflare meet these requirements as
 configured by default; see [self-hosting.md](self-hosting.md).
+
+## Not implemented: closing the relay TLS too
+
+The mutual proofs leave one classical layer in a self-hosted setup: the TLS of
+an endpoint's connections to its relays, which carries the relay bearer token
+and which endpoint ids use which relay. Closing it needs both ends of that TLS
+to speak ML-KEM, and this crate does not do that yet. The path, for a
+deployment that wants it:
+
+1. **A relay that speaks ML-KEM-1024.** Upstream's `iroh-relay` binary
+   hard-codes rustls' ring backend, but the `iroh-relay` *library* takes a
+   complete rustls server configuration for its HTTPS
+   (`CertConfig::Manual`, or a configuration builder with Let's Encrypt) and for
+   its QUIC address discovery (`QuicConfig::server_config`). A small relay
+   binary built on it, handing both a configuration on an aws-lc-rs provider
+   that requires ML-KEM-1024 when accepting, would serve the whole relay
+   post-quantum. The alternative, a TLS frontend in front of a plain
+   `iroh-relay`, covers only the HTTPS side: QUIC address discovery would have
+   to stay off, and most post-quantum frontends today, Cloudflare's included,
+   speak the hybrid X25519MLKEM768 rather than ML-KEM-1024, which the client
+   provider would then have to offer as well.
+2. **A post-quantum-only mode in this crate.** With every configured relay
+   speaking ML-KEM, an endpoint no longer needs X25519 at all: a
+   `RelayConfig` setting would select a provider without it, so a relay — or
+   anything posing as one — that does not speak ML-KEM fails the handshake
+   instead of falling back. It applies to custom relays only, which already
+   turn off n0's DNS and pkarr lookups; n0's public relays do not speak ML-KEM.
+   mDNS plays no part: it finds addresses and sends no TLS.
+
+What it would add is post-quantum protection of the relay token and of relay
+metadata; peer data and authentication are post-quantum without it. What it
+would still leave is iroh's Ed25519 endpoint identity, which only a new iroh
+can replace. It is not implemented because it means building, shipping and
+maintaining a relay binary of our own, for metadata only.
 
 [flexaccess-keys]: https://github.com/flexaccessdev/flexaccess-keys
 [`pq-only-key-exchange` example]: https://github.com/n0-computer/iroh/blob/main/iroh/examples/pq-only-key-exchange.rs

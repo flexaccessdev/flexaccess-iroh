@@ -21,9 +21,10 @@
 //!   prefix.
 //! - [`crypto`]: the TLS crypto provider every connection uses: ML-KEM-1024
 //!   required on every connection an endpoint accepts, AES-256-GCM preferred.
-//! - [`auth`]: the session-bound ML-DSA-87 authentication transcript over the
-//!   shared [`flexaccess_keys`] format; each application supplies its own
-//!   domain-separation context.
+//! - [`auth`]: the mutual, session-bound ML-DSA-87 authentication transcript
+//!   over the shared [`flexaccess_keys`] format — the server proves its key to
+//!   a client that pinned its fingerprint, then the client proves its own; each
+//!   application supplies its own domain-separation context.
 //!
 //! Everything product-specific — ALPNs, handshake wire formats, QUIC transport
 //! tuning, connection-path status UIs — stays in the application.

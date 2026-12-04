@@ -1,54 +1,92 @@
-//! Session-bound ML-DSA-87 authentication over the shared [`flexaccess_keys`]
-//! format.
+//! Mutual, session-bound ML-DSA-87 authentication over the shared
+//! [`flexaccess_keys`] format.
 //!
 //! Key management lives in
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys): the
-//! `mldsa87-sec:` / `mldsa87-pub:` token format, key files, authorized-keys
-//! parsing, and the `generate-auth-key` / `show-auth-key` CLI. Reading key
-//! files is the application's job (with `flexaccess_keys::load_private_key`
-//! and `flexaccess_keys::load_authorized_keys`); this module owns only the one
+//! `mldsa87-sec:` / `mldsa87-pub:` token format, `SHA256:` fingerprints, key
+//! files, authorized-keys parsing, and the `generate-auth-key` /
+//! `show-auth-key` CLI. Reading key files is the application's job (with
+//! `flexaccess_keys::load_private_key` and
+//! `flexaccess_keys::load_authorized_keys`); this module owns only the
 //! transcript every FlexAccess program uses to prove a keypair over an iroh
-//! connection, and the application supplies its domain-separation context.
+//! connection, in each direction, and the application supplies its
+//! domain-separation context.
 //!
 //! ## Transcript
 //! Once the connection is up, both ends derive the same
 //! [`SESSION_BINDING_LENGTH`] bytes from its TLS session with the TLS exporter
-//! (RFC 8446 §7.5), under the label [`EXPORTER_LABEL`] and the application's
-//! context (for example `b"flextunnel-client-auth-v1"`). The client signs the
-//! context followed by those bytes with its ML-DSA-87 key and sends its
-//! public key and the signature ([`ClientKey::sign_session`]). The server
-//! derives the same bytes on its end of the connection, verifies the signature
-//! under the presented public key ([`verify_session_signature`]), and checks
-//! that the key is on its authorized-keys file.
+//! (RFC 8446 §7.5), once per direction: under [`SERVER_EXPORTER_LABEL`] for the
+//! server's proof and [`CLIENT_EXPORTER_LABEL`] for the client's, each with the
+//! application's context (for example `b"flextunnel-auth-v1"`) as exporter
+//! context. A proof is the context followed by those bytes, signed with the
+//! prover's ML-DSA-87 key and sent with its public key. The two labels keep a
+//! proof made in one direction from ever passing in the other.
 //!
-//! The exported bytes are unique to one TLS session, so a signature verifies
-//! on that connection only: a captured handshake replayed on another
-//! connection, or relayed between two connections by an endpoint in the
-//! middle, fails, since each of its two connections has a session of its own.
-//! That binding rests on the session's key exchange, not on iroh's Ed25519
-//! endpoint ids. Between two endpoints of this crate that is ML-KEM-1024
-//! ([`crate::crypto`]), so there the proof holds even against an attacker able
-//! to forge Ed25519. A dial to a peer not built with this crate completes
-//! X25519 if that peer picks it, and its binding is then only as strong as
-//! X25519. The context guarantees a
-//! signature made for one application can never satisfy another that shares
-//! the key format.
+//! Applications run it in this order:
+//!
+//! 1. The server, as soon as it accepts a connection, sends its public key and
+//!    its proof ([`ServerKey::sign_session`]).
+//! 2. The client checks them against the server key it pinned, usually as a
+//!    `SHA256:` [`Fingerprint`] ([`verify_server_session_signature`]), and
+//!    closes the connection if they fail — *before* it sends anything else,
+//!    its own proof included, so an impostor learns nothing, not even which
+//!    client key is calling.
+//! 3. The client sends its public key and its proof
+//!    ([`ClientKey::sign_session`]); the server checks the proof
+//!    ([`verify_client_session_signature`]) and that the key is on its
+//!    authorized-keys file before it serves anything.
+//!
+//! ## What it protects against
+//! The exported bytes are unique to one TLS session, so a proof verifies on
+//! that connection only: a captured handshake replayed on another connection,
+//! or relayed between two connections by an endpoint in the middle, fails,
+//! since each of its two connections has a session of its own. Neither proof
+//! rests on iroh's Ed25519 endpoint ids: an attacker able to forge Ed25519 can
+//! pose as the server's endpoint id, but cannot sign as its ML-DSA-87 key, so
+//! the client closes the connection before it sends anything.
+//!
+//! The server proof also closes the one classical key exchange left on a
+//! dial: a dialing endpoint completes X25519 if the endpoint it reaches picks
+//! it ([`crate::crypto`]), but a server of this crate never does — it requires
+//! ML-KEM-1024 — so a classical session can only be with an impostor, whose
+//! proof fails. Every session a client goes on to use is ML-KEM-1024 and
+//! authenticated with ML-DSA-87 both ways. The context guarantees a proof made
+//! for one application can never satisfy another that shares the key format.
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use flexaccess_keys::{PrivateKey, PublicKey};
+use flexaccess_keys::{Fingerprint, PrivateKey, PublicKey};
 use iroh::endpoint::Connection;
 
 pub use flexaccess_keys::AuthorizedKeys;
 
-/// The TLS exporter label of the session binding.
-pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-flexaccess-auth";
+/// The TLS exporter label of the client's proof.
+pub const CLIENT_EXPORTER_LABEL: &[u8] = b"EXPORTER-flexaccess-auth-client";
 
-/// How many bytes the session binding exports.
+/// The TLS exporter label of the server's proof.
+pub const SERVER_EXPORTER_LABEL: &[u8] = b"EXPORTER-flexaccess-auth-server";
+
+/// How many bytes a session binding exports.
 pub const SESSION_BINDING_LENGTH: usize = 64;
 
+/// Which side a proof is for; each has its own exporter label.
+#[derive(Clone, Copy)]
+enum Role {
+    Client,
+    Server,
+}
+
+impl Role {
+    fn exporter_label(self) -> &'static [u8] {
+        match self {
+            Self::Client => CLIENT_EXPORTER_LABEL,
+            Self::Server => SERVER_EXPORTER_LABEL,
+        }
+    }
+}
+
 /// A client authentication keypair: a shared-format [`PrivateKey`] that signs
-/// the session-binding transcript.
+/// the client's session binding.
 #[derive(Clone)]
 pub struct ClientKey {
     private: PrivateKey,
@@ -59,7 +97,7 @@ pub struct ClientKey {
 impl std::fmt::Debug for ClientKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientKey")
-            .field("public", &self.public_key().fingerprint())
+            .field("public", &self.public_key().fingerprint().to_string())
             .finish_non_exhaustive()
     }
 }
@@ -105,31 +143,92 @@ impl ClientKey {
         self.private.public_key()
     }
 
-    /// Sign `conn`'s session binding under the application's
-    /// domain-separation `context`, returning the base64url signature.
+    /// The client's proof for `conn` under the application's
+    /// domain-separation `context`: a base64url signature of its session
+    /// binding. Send it only after the server's proof checked out.
     pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String> {
-        let binding = session_binding(context, conn)?;
-        self.sign_binding(context, &binding)
-    }
-
-    fn sign_binding(
-        &self,
-        context: &[u8],
-        binding: &[u8; SESSION_BINDING_LENGTH],
-    ) -> Result<String> {
-        let signature = self
-            .private
-            .sign(&auth_message(context, binding))
-            .map_err(anyhow::Error::from)
-            .context("Failed to sign the session binding")?;
-        Ok(URL_SAFE_NO_PAD.encode(signature))
+        sign_session(&self.private, Role::Client, context, conn)
     }
 }
 
-/// The bytes both ends of `conn` export for the application's `context`.
-fn session_binding(context: &[u8], conn: &Connection) -> Result<[u8; SESSION_BINDING_LENGTH]> {
+/// A server authentication keypair: a shared-format [`PrivateKey`] that signs
+/// the server's session binding. Clients pin its public key, usually as its
+/// [`Fingerprint`].
+#[derive(Clone)]
+pub struct ServerKey {
+    private: PrivateKey,
+}
+
+/// `Debug` shows only the public key's fingerprint.
+impl std::fmt::Debug for ServerKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerKey")
+            .field("public", &self.fingerprint().to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<PrivateKey> for ServerKey {
+    fn from(private: PrivateKey) -> Self {
+        Self { private }
+    }
+}
+
+impl ServerKey {
+    /// The encoded public key (`mldsa87-pub:...`), sent with each proof.
+    pub fn public_str(&self) -> String {
+        self.private.public_key().to_token()
+    }
+
+    /// The verifying half of this keypair.
+    pub fn public_key(&self) -> PublicKey {
+        self.private.public_key()
+    }
+
+    /// The fingerprint clients pin: show it to whoever configures them.
+    pub fn fingerprint(&self) -> Fingerprint {
+        self.public_key().fingerprint()
+    }
+
+    /// The server's proof for `conn` under the application's
+    /// domain-separation `context`: a base64url signature of its session
+    /// binding, to send as soon as the connection is accepted.
+    pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String> {
+        sign_session(&self.private, Role::Server, context, conn)
+    }
+}
+
+fn sign_session(
+    private: &PrivateKey,
+    role: Role,
+    context: &[u8],
+    conn: &Connection,
+) -> Result<String> {
+    let binding = session_binding(role, context, conn)?;
+    sign_binding(private, context, &binding)
+}
+
+fn sign_binding(
+    private: &PrivateKey,
+    context: &[u8],
+    binding: &[u8; SESSION_BINDING_LENGTH],
+) -> Result<String> {
+    let signature = private
+        .sign(&auth_message(context, binding))
+        .map_err(anyhow::Error::from)
+        .context("Failed to sign the session binding")?;
+    Ok(URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// The bytes both ends of `conn` export for `role` and the application's
+/// `context`.
+fn session_binding(
+    role: Role,
+    context: &[u8],
+    conn: &Connection,
+) -> Result<[u8; SESSION_BINDING_LENGTH]> {
     let mut binding = [0; SESSION_BINDING_LENGTH];
-    conn.export_keying_material(&mut binding, EXPORTER_LABEL, context)
+    conn.export_keying_material(&mut binding, role.exporter_label(), context)
         .map_err(|error| anyhow::anyhow!("{error:?}"))
         .context("Failed to export the session binding")?;
     Ok(binding)
@@ -144,16 +243,40 @@ fn auth_message(context: &[u8], binding: &[u8; SESSION_BINDING_LENGTH]) -> Vec<u
     msg
 }
 
-/// Verify a base64url signature of `conn`'s session binding under `public`
-/// and the application's domain-separation `context`. Malformed input is
-/// simply `false`.
-pub fn verify_session_signature(
+/// Verify a client's base64url proof for `conn` under the presented `public`
+/// key and the application's domain-separation `context`. Whether `public` is
+/// authorized is the caller's check. Malformed input is simply `false`.
+pub fn verify_client_session_signature(
     public: &PublicKey,
     context: &[u8],
     conn: &Connection,
     signature_b64: &str,
 ) -> bool {
-    session_binding(context, conn)
+    verify_session(public, Role::Client, context, conn, signature_b64)
+}
+
+/// Verify a server's base64url proof for `conn`: the presented `public` key
+/// must be the one `pinned` names, and the proof must verify under it and the
+/// application's domain-separation `context`. Malformed input is simply
+/// `false`.
+pub fn verify_server_session_signature(
+    pinned: &Fingerprint,
+    public: &PublicKey,
+    context: &[u8],
+    conn: &Connection,
+    signature_b64: &str,
+) -> bool {
+    pinned.matches(public) && verify_session(public, Role::Server, context, conn, signature_b64)
+}
+
+fn verify_session(
+    public: &PublicKey,
+    role: Role,
+    context: &[u8],
+    conn: &Connection,
+    signature_b64: &str,
+) -> bool {
+    session_binding(role, context, conn)
         .is_ok_and(|binding| verify_binding(public, context, &binding, signature_b64))
 }
 
@@ -176,8 +299,12 @@ mod tests {
     use iroh::RelayMode;
     use iroh::endpoint::{Endpoint, presets};
 
-    const CONTEXT: &[u8] = b"test-client-auth-v1";
+    const CONTEXT: &[u8] = b"test-auth-v1";
     const ALPN: &[u8] = b"flexaccess-iroh/test/auth/0";
+
+    fn server_key() -> ServerKey {
+        PrivateKey::generate().unwrap().into()
+    }
 
     #[test]
     fn keypair_roundtrip() {
@@ -193,11 +320,18 @@ mod tests {
     }
 
     #[test]
-    fn debug_hides_the_secret() {
+    fn debug_hides_the_secrets() {
         let key = ClientKey::generate().unwrap();
         let shown = format!("{key:?}");
-        assert!(shown.contains(&key.public_key().fingerprint()));
+        assert!(shown.contains(&key.public_key().fingerprint().to_string()));
         assert!(!shown.contains(&key.secret_str()));
+
+        let private = PrivateKey::generate().unwrap();
+        let secret = private.to_token();
+        let server = ServerKey::from(private);
+        let shown = format!("{server:?}");
+        assert!(shown.contains(&server.fingerprint().to_string()));
+        assert!(!shown.contains(&secret));
     }
 
     #[test]
@@ -223,7 +357,7 @@ mod tests {
     fn signature_binds_session_and_context() {
         let key = ClientKey::generate().unwrap();
         let binding = [7; SESSION_BINDING_LENGTH];
-        let sig = key.sign_binding(CONTEXT, &binding).unwrap();
+        let sig = sign_binding(&key.private, CONTEXT, &binding).unwrap();
         assert!(verify_binding(&key.public_key(), CONTEXT, &binding, &sig));
 
         // Another session's binding (a replay or relay onto another
@@ -249,7 +383,7 @@ mod tests {
         // format.
         assert!(!verify_binding(
             &key.public_key(),
-            b"other-app-client-auth-v1",
+            b"other-app-auth-v1",
             &binding,
             &sig
         ));
@@ -277,35 +411,96 @@ mod tests {
         (dialed, accept.await.unwrap())
     }
 
-    /// Over real connections: a signature verifies on the connection it was
-    /// made for, as the server sees it, and on no other — not even another
-    /// connection between the same two endpoints.
+    /// Over real connections: a client proof verifies on the connection it
+    /// was made for, as the server sees it, and on no other — not even
+    /// another connection between the same two endpoints.
     #[tokio::test]
-    async fn a_session_signature_verifies_on_its_own_connection_only() {
+    async fn a_client_proof_verifies_on_its_own_connection_only() {
         let client = endpoint().await;
         let server = endpoint().await;
         let key = ClientKey::generate().unwrap();
 
         let (dialed, accepted) = connect(&client, &server).await;
         let sig = key.sign_session(CONTEXT, &dialed).unwrap();
-        assert!(verify_session_signature(
+        assert!(verify_client_session_signature(
             &key.public_key(),
             CONTEXT,
             &accepted,
             &sig
         ));
-        assert!(!verify_session_signature(
+        assert!(!verify_client_session_signature(
             &key.public_key(),
-            b"other-app-client-auth-v1",
+            b"other-app-auth-v1",
             &accepted,
             &sig
         ));
 
         let (_, other_accepted) = connect(&client, &server).await;
-        assert!(!verify_session_signature(
+        assert!(!verify_client_session_signature(
             &key.public_key(),
             CONTEXT,
             &other_accepted,
+            &sig
+        ));
+
+        client.close().await;
+        server.close().await;
+    }
+
+    /// Over real connections: a server proof verifies against the pinned
+    /// fingerprint on its own connection, and fails under another pin, on
+    /// another connection, and in the client's direction.
+    #[tokio::test]
+    async fn a_server_proof_verifies_against_its_pin_on_its_own_connection_only() {
+        let client = endpoint().await;
+        let server = endpoint().await;
+        let key = server_key();
+        let pinned = key.fingerprint();
+
+        let (dialed, accepted) = connect(&client, &server).await;
+        let sig = key.sign_session(CONTEXT, &accepted).unwrap();
+        assert!(verify_server_session_signature(
+            &pinned,
+            &key.public_key(),
+            CONTEXT,
+            &dialed,
+            &sig
+        ));
+
+        // A genuine proof by a key that is not the pinned one fails.
+        let impostor = server_key();
+        let impostor_sig = impostor.sign_session(CONTEXT, &accepted).unwrap();
+        assert!(!verify_server_session_signature(
+            &pinned,
+            &impostor.public_key(),
+            CONTEXT,
+            &dialed,
+            &impostor_sig
+        ));
+
+        // A server proof is never a client proof, nor the reverse.
+        assert!(!verify_client_session_signature(
+            &key.public_key(),
+            CONTEXT,
+            &accepted,
+            &sig
+        ));
+        let client_key = ClientKey::from(key.private.clone());
+        let client_sig = client_key.sign_session(CONTEXT, &dialed).unwrap();
+        assert!(!verify_server_session_signature(
+            &pinned,
+            &key.public_key(),
+            CONTEXT,
+            &dialed,
+            &client_sig
+        ));
+
+        let (other_dialed, _) = connect(&client, &server).await;
+        assert!(!verify_server_session_signature(
+            &pinned,
+            &key.public_key(),
+            CONTEXT,
+            &other_dialed,
             &sig
         ));
 
