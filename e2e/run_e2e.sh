@@ -7,8 +7,8 @@
 #
 #   1. a client whose key is not in the server's authorized keys is refused:
 #      it exits with the auth status (3), sees the explicit rejection, never
-#      authenticates, and the server logs why
-#   2. an authorized client connects, proves its key (the endpoint-bound
+#      authenticates, and the server logs why, naming the key by fingerprint
+#   2. an authorized client connects, proves its key (the session-bound
 #      transcript of flexaccess_iroh::auth), and gets its message echoed
 #   3. a second client with the SAME key does the same from a DISTINCT
 #      ephemeral iroh identity (the auth key is the credential, never the
@@ -170,7 +170,7 @@ fi
 if grep -q "Authenticated as" "$WORK/client_unlisted.log"; then
     note "client with an unlisted key authenticated"; ok=1
 fi
-if ! grep -Eq "Rejected client [0-9a-f]+: key ed25519-pub:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
+if ! grep -Eq "Rejected client [0-9a-f]+: key SHA256:[A-Za-z0-9_-]+ is not authorized" "$SERVER_LOG"; then
     note "server did not log the unauthorized key"; ok=1
 fi
 [[ "$ok" -eq 0 ]] || dump_log "$WORK/client_unlisted.log"

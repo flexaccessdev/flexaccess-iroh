@@ -19,7 +19,9 @@
 //! - `relay_health` (feature `relay-health`): the on-demand `/healthz` check of
 //!   the custom relays that status UIs show, made under each relay URL's path
 //!   prefix.
-//! - [`auth`]: the endpoint-bound public-key authentication transcript over the
+//! - [`crypto`]: the TLS crypto provider every connection uses: ML-KEM-1024
+//!   required on every connection an endpoint accepts, AES-256-GCM preferred.
+//! - [`auth`]: the session-bound ML-DSA-87 authentication transcript over the
 //!   shared [`flexaccess_keys`] format; each application supplies its own
 //!   domain-separation context.
 //!
@@ -35,6 +37,7 @@
 //! its root manifest; see the README.
 
 pub mod auth;
+pub mod crypto;
 pub mod endpoint;
 pub mod relay;
 pub mod relay_failover;

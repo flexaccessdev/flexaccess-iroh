@@ -62,13 +62,20 @@ iroh-relay --dev  # local testing on http://localhost:3340
 > `secret_file`) are stable enough to list.
 >
 > Primary access control therefore belongs to each program's own application
-> authentication — Ed25519 public-key auth in tunnel-rs and flextunnel, the VPN
+> authentication — ML-DSA-87 public-key auth in tunnel-rs and flextunnel, the VPN
 > handshake in ezvpn — with the [shared bearer token](#relay-access-token) below
 > gating the relay itself. `access.allowlist` / `access.denylist` remain useful as
 > defense in depth where the identities *are* stable (pinning a known set of
 > servers, or blocking a specific abusive endpoint).
 
 ## Production relay with TLS
+
+Clients reach a relay only over **TLS 1.3** with an AES-GCM suite and the
+X25519 or ML-KEM-1024 key exchange (see
+[cryptography.md](cryptography.md#tls-requirements-for-https-relays)).
+iroh-relay's own TLS and Cloudflare's edge offer these by default; a proxy in
+front of the relay limited to TLS 1.2, or to P-256 / P-384 key exchange, makes
+every client's startup probe and `/healthz` check fail against a healthy relay.
 
 ```bash
 cargo install iroh-relay --version 1.0.2

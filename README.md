@@ -20,7 +20,8 @@ documentation, instead of being ported by hand into every repo.
 | `endpoint` | the common endpoint builder and `create_endpoint`, which binds with every relay and returns once the endpoint is online, while the startup probe runs beside it and takes each relay that fails it out of the live relay map (a relay that answers probes but cannot be connected would otherwise be preferred as home relay and keep the endpoint from ever coming online, so every client restarting during such an outage would fail to start) and hands them on for the failover to restore. An endpoint it gives up on, or a relay probe's, is closed with a bounded wait (`close_endpoint`, also for a consumer closing an endpoint on an error exit); a close that outlives the wait, and the probe's own task, keep running and are kept in the caller's `PendingCloses`, which a caller whose runtime ends with its request waits for. `tear_down_runtime` is that wait for a caller that cannot wait without a limit (a session being stopped): it hands the runtime to a thread that runs the teardown on it and keeps it until that is over, and waits for that thread only so long |
 | `relay_failover` | the server-side home-relay failover: after 60 s without a connected home relay, take the wedged relay out of the relay map so the forced net report homes the endpoint on another configured relay, in place; put it back once a probe shows it connectable (likewise for relays left out at startup) |
 | `relay_health` (feature `relay-health`) | the on-demand `/healthz` check of the custom relays that status UIs show: unauthenticated, so it confirms a relay is up rather than that the token is accepted, and made under each relay URL's path prefix, where iroh dials the relay |
-| `auth` | the endpoint-bound public-key auth transcript over the [flexaccess-keys] format; each application passes its own domain-separation context |
+| `crypto` | the TLS crypto provider every connection uses (aws-lc-rs): ML-KEM-1024 required on every connection an endpoint accepts, so on every connection between two endpoints of this crate; classical X25519 on connections it opens when the other side picks it (a relay without ML-KEM, or a peer not built with this crate); AES-256-GCM preferred; HTTPS relays need TLS 1.3 with X25519 or ML-KEM-1024; see [docs/cryptography.md](docs/cryptography.md) |
+| `auth` | the session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the client signs its connection's TLS exporter output, so a proof verifies on that connection only; each application passes its own domain-separation context |
 
 Deliberately **not** in it: ALPNs, handshake wire formats, QUIC transport
 tuning, connection-path status UIs, and anything else product-specific. Those
@@ -44,6 +45,12 @@ flexaccess-iroh = { git = "...", tag = "v0.0.30", features = ["relay-health"] }
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies
 with exactly the version this crate does.
+
+The TLS backend is aws-lc-rs, the only rustls backend with ML-KEM: this crate
+turns iroh's default `tls-ring` off and `tls-aws-lc-rs` on, so a consumer
+builds AWS-LC's C code for every target, iOS and Android included. A consumer
+that also enables iroh's default features links ring too; that is harmless,
+since every endpoint built here is handed this crate's provider.
 
 ## iroh version policy
 

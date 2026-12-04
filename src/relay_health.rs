@@ -12,7 +12,7 @@
 //! (`https://example.com/prefix/`) is checked under that prefix and not at the
 //! host's root.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use futures::future::join_all;
 use iroh::RelayUrl;
@@ -41,19 +41,19 @@ pub struct CustomRelayStatus {
     pub error: Option<String>,
 }
 
-/// TLS client config for the `/healthz` probe: ring plus the embedded Mozilla
-/// roots, i.e. exactly what iroh uses to verify the relay's own TLS (its
-/// `platform-verifier` feature is off), so a relay the endpoint trusts is one
-/// the health check trusts. reqwest's own default on the `rustls-no-provider`
+/// TLS client config for the `/healthz` probe: the crate's crypto provider
+/// ([`crate::crypto`]) plus the embedded Mozilla roots, i.e. exactly what iroh
+/// uses to verify the relay's own TLS (its `platform-verifier` feature is
+/// off), so a relay the endpoint trusts is one the health check trusts. reqwest's own default on the `rustls-no-provider`
 /// feature is `rustls-platform-verifier`; handing reqwest a preconfigured config
 /// keeps that verifier out entirely, and needs no process-wide crypto provider.
 fn healthz_tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ClientConfig::builder_with_provider(crate::crypto::crypto_provider())
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS protocol versions")
+        .expect("the crate's provider supports TLS 1.3")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }

@@ -369,11 +369,11 @@ fn probe_endpoint_builder(
 ) -> iroh::endpoint::Builder {
     let map = RelayMap::from_iter([relay_entry(relay_url, auth_token, false)]);
     // iroh 1.x requires the crypto provider to be set explicitly on the
-    // builder when starting from the `Empty` preset — the `tls-ring` feature
-    // only makes the ring backend available, it does not wire it in.
+    // builder when starting from the `Empty` preset; this crate's requires
+    // ML-KEM-1024 on every connection the endpoint accepts.
     Endpoint::builder(presets::Empty)
         .relay_mode(RelayMode::Custom(map))
-        .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .crypto_provider(crate::crypto::crypto_provider())
         // Relay-only: drop direct IP transports so `online()` is a pure relay
         // reachability signal, independent of holepunching.
         .clear_ip_transports()
@@ -1068,7 +1068,7 @@ mod tests {
     async fn a_probe_that_failed_before_the_wait_fails_the_start_at_once() {
         let endpoint = Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(crate::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();
@@ -1107,7 +1107,7 @@ mod tests {
         // No relays: never online, and no relay traffic.
         let endpoint = Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(crate::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();
@@ -1178,7 +1178,7 @@ mod tests {
     async fn default_relays_are_not_probed() {
         let endpoint = Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(crate::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();
@@ -1217,7 +1217,7 @@ mod tests {
         let config = RelayConfig::from_urls(&[url]).unwrap();
         let endpoint = Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(crate::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();

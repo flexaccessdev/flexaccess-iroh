@@ -309,12 +309,12 @@ pub struct EndpointOptions {
 /// are cleared and no address lookup at all is added.
 pub fn endpoint_builder(relay_config: &RelayConfig, options: EndpointOptions) -> EndpointBuilder {
     // iroh 1.x requires the crypto provider to be set explicitly on the
-    // builder when starting from the `Empty` preset — the `tls-ring` feature
-    // only makes the ring backend available, it does not wire it in.
+    // builder when starting from the `Empty` preset; this crate's requires
+    // ML-KEM-1024 on every connection the endpoint accepts.
     let mut builder = Endpoint::builder(presets::Empty)
         .relay_mode(relay_config.relay_mode())
         .transport_config(options.transport_config)
-        .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        .crypto_provider(crate::crypto::crypto_provider());
 
     if options.relay_only {
         info!("Relay-only mode: no direct paths and no address lookup");
@@ -769,7 +769,7 @@ mod tests {
     async fn an_endpoint_given_up_on_is_closed() {
         let endpoint = Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(crate::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();

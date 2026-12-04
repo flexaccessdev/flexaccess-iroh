@@ -3,7 +3,7 @@
 //!
 //! It is deliberately not an application. A `server` binds an endpoint with
 //! the shared builder, runs the shared home-relay failover beside its accept
-//! loop, and answers each connection with the endpoint-bound auth transcript
+//! loop, and answers each connection with the session-bound auth transcript
 //! from [`flexaccess_iroh::auth`] followed by an echo of the client's message,
 //! then echoes every further stream the client opens. A `client` builds an
 //! ephemeral endpoint the same way, dials the server through the configured
@@ -27,7 +27,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use flexaccess_iroh::auth::{ClientKey, verify_endpoint_id_signature};
+use flexaccess_iroh::auth::{ClientKey, verify_session_signature};
 use flexaccess_iroh::endpoint::{
     CreatedEndpoint, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
 };
@@ -55,6 +55,12 @@ const EXIT_AUTH_REJECTED: u8 = 3;
 
 /// Upper bound on one request or response; the protocol is two short lines.
 const MAX_MESSAGE: usize = 64 * 1024;
+
+/// Allowance for the auth line on top of [`MAX_MESSAGE`] in the first request:
+/// an ML-DSA-87 public-key token (3468 bytes), a space, a base64url signature
+/// (6170 bytes) and a newline are 9640 bytes, so it never eats into the
+/// message.
+const MAX_AUTH_LINE: usize = 16 * 1024;
 
 /// How long a server waits for a client to close after answering it.
 const CLIENT_CLOSE_GRACE: Duration = Duration::from_secs(10);
@@ -313,7 +319,7 @@ async fn serve(incoming: Incoming, authorized: &AuthorizedKeys) -> Result<()> {
     let remote = conn.remote_id();
     let (mut send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
     let request = recv
-        .read_to_end(MAX_MESSAGE)
+        .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
         .await
         .context("reading request")?;
     let request = String::from_utf8(request).context("request is not UTF-8")?;
@@ -321,7 +327,7 @@ async fn serve(incoming: Incoming, authorized: &AuthorizedKeys) -> Result<()> {
     let auth_line = lines.next().context("request without an auth line")?;
     let message = lines.next().unwrap_or_default();
 
-    let comment = match authenticate(auth_line, &remote, authorized) {
+    let comment = match authenticate(auth_line, &conn, authorized) {
         Ok(comment) => comment,
         Err(reason) => {
             // The client learns only that its proof failed, never which check.
@@ -364,37 +370,28 @@ async fn serve(incoming: Incoming, authorized: &AuthorizedKeys) -> Result<()> {
     }
 }
 
-/// Check `<public-key> <endpoint-id> <signature>` against the connection's
-/// TLS-authenticated remote id and the authorized keys. `Ok` is the key's
-/// comment; `Err` says why it was refused.
+/// Check `<public-key> <signature>` against this connection's session
+/// binding and the authorized keys. `Ok` is the key's comment; `Err` says why
+/// it was refused, naming the key by its fingerprint.
 fn authenticate(
     line: &str,
-    remote: &EndpointId,
+    conn: &Connection,
     authorized: &AuthorizedKeys,
 ) -> std::result::Result<String, String> {
     let mut fields = line.split_whitespace();
-    let (Some(public), Some(claimed), Some(signature), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
+    let (Some(public), Some(signature), None) = (fields.next(), fields.next(), fields.next())
     else {
         return Err("malformed auth line".into());
     };
     let public: PublicKey = public
         .parse()
         .map_err(|e| format!("invalid public key: {e}"))?;
-    let claimed: EndpointId = claimed
-        .parse()
-        .map_err(|e| format!("invalid endpoint id: {e}"))?;
-    if claimed != *remote {
-        return Err(format!(
-            "claimed endpoint id {claimed} is not the connection's {remote}"
-        ));
-    }
-    if !verify_endpoint_id_signature(&public, AUTH_CONTEXT, remote, signature) {
-        return Err(format!("invalid signature for {public}"));
+    if !verify_session_signature(&public, AUTH_CONTEXT, conn, signature) {
+        return Err(format!("invalid signature for {}", public.fingerprint()));
     }
     match authorized.comment(&public) {
         Some(comment) => Ok(comment.to_string()),
-        None => Err(format!("key {public} is not authorized")),
+        None => Err(format!("key {} is not authorized", public.fingerprint())),
     }
 }
 
@@ -473,9 +470,8 @@ async fn exchange(
         describe_paths(&conn)
     );
 
-    let id = endpoint.id();
-    let signature = key.sign_endpoint_id(AUTH_CONTEXT, &id);
-    let request = format!("{} {id} {signature}\n{}\n", key.public_str(), args.message);
+    let signature = key.sign_session(AUTH_CONTEXT, &conn)?;
+    let request = format!("{} {signature}\n{}\n", key.public_str(), args.message);
     let (mut send, mut recv) = conn.open_bi().await.context("opening stream")?;
     send.write_all(request.as_bytes())
         .await
