@@ -64,8 +64,10 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
 
 /// Whether `conn`'s TLS key exchange was ML-KEM-1024, as its handshake
 /// reports it. `false` before the handshake completes, and if iroh's session
-/// ever stops reporting it in the form this crate reads: the check fails
-/// closed.
+/// ever stops reporting it in the form this crate reads — including when the
+/// `noq-proto` behind iroh's connections, where the type lives, is not the
+/// one this crate's `noq` resolves to (a fork of iroh's QUIC stack patched in
+/// for iroh but not for this crate; see the README): the check fails closed.
 pub fn is_ml_kem_1024(conn: &Connection) -> bool {
     conn.handshake_data()
         .and_then(|data| data.downcast::<noq::crypto::rustls::HandshakeData>().ok())

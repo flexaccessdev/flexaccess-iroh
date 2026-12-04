@@ -8,7 +8,7 @@
 //! client's — followed by an echo of the client's message, then echoes every
 //! further stream the client opens. A `client` builds an ephemeral endpoint the
 //! same way, dials the server through the configured relays, checks the
-//! server's proof against the pinned fingerprint before sending anything,
+//! server's proof against the pinned fingerprint before sending any data,
 //! proves its own key, and exits `0` on a clean echo, [`EXIT_AUTH_REJECTED`]
 //! when the server refuses the key, or [`EXIT_SERVER_UNVERIFIED`] when the
 //! server's proof fails; with `--hold-secs`
@@ -60,11 +60,16 @@ const AUTH_CONTEXT: &[u8] = b"flexaccess-iroh-e2e-auth-v1";
 const EXIT_AUTH_REJECTED: u8 = 3;
 
 /// Client exit status when the server's proof does not check out against the
-/// pinned fingerprint; the client sent nothing to it.
+/// pinned fingerprint; the client sent it no application data.
 const EXIT_SERVER_UNVERIFIED: u8 = 4;
 
-/// Upper bound on one request or response; the protocol is two short lines.
+/// Upper bound on one message: what a client sends and the server echoes.
 const MAX_MESSAGE: usize = 64 * 1024;
+
+/// Allowance for the status line on top of [`MAX_MESSAGE`] in the first
+/// response: `OK <comment>` or `REJECTED <reason>`, its newline, and the
+/// newline after the echoed message. The server cuts a longer comment.
+const MAX_STATUS_LINE: usize = 4 * 1024;
 
 /// Allowance for an auth line (the server's proof, or the client's on top of
 /// [`MAX_MESSAGE`] in the first request): an ML-DSA-87 public-key token (3468
@@ -364,6 +369,11 @@ async fn serve(
     let mut lines = request.lines();
     let auth_line = lines.next().context("request without an auth line")?;
     let message = lines.next().unwrap_or_default();
+    // The same limit as every later echo: the read above also budgets the
+    // auth line, which must not lend the message its room.
+    if message.len() > MAX_MESSAGE {
+        bail!("message of {} bytes exceeds {MAX_MESSAGE}", message.len());
+    }
 
     let comment = match authenticate(auth_line, &conn, authorized) {
         Ok(comment) => comment,
@@ -382,6 +392,9 @@ async fn serve(
         }
     };
     info!("Client {remote} authenticated successfully as {comment}");
+    // A comment can be any length; the client budgets MAX_STATUS_LINE for the
+    // status line and the two newlines, so cut what does not fit.
+    let comment = truncated(&comment, MAX_STATUS_LINE - "OK \n\n".len());
     send.write_all(format!("OK {comment}\n{message}\n").as_bytes())
         .await
         .context("writing response")?;
@@ -440,6 +453,12 @@ fn authenticate(
 async fn run_client(args: ClientArgs) -> Result<ExitCode> {
     if args.message.contains(['\n', '\r']) {
         bail!("--message must be a single line");
+    }
+    if args.message.len() > MAX_MESSAGE {
+        bail!(
+            "--message is {} bytes; the server echoes at most {MAX_MESSAGE}",
+            args.message.len()
+        );
     }
     let key: ClientKey = flexaccess_keys::load_private_key(&args.private_key_file)
         .map_err(anyhow::Error::from)?
@@ -533,7 +552,7 @@ async fn exchange(
         .context("sending request")?;
     send.finish().context("finishing request")?;
     let response = recv
-        .read_to_end(MAX_MESSAGE)
+        .read_to_end(MAX_STATUS_LINE + MAX_MESSAGE)
         .await
         .context("reading response")?;
     let response = String::from_utf8(response).context("response is not UTF-8")?;
@@ -618,6 +637,15 @@ async fn hold_open(conn: &Connection, args: &ClientArgs, hold: Duration) -> Resu
         hold.as_secs()
     );
     Ok(())
+}
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+fn truncated(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// One echo on a fresh stream of an authenticated connection.

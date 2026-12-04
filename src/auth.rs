@@ -28,9 +28,11 @@
 //!    its proof ([`ServerKey::sign_session`]).
 //! 2. The client checks them against the server key it pinned, usually as a
 //!    `SHA384:` [`Fingerprint`] ([`verify_server_session_signature`]), and
-//!    closes the connection if they fail — *before* it sends anything else,
-//!    its own proof included, so an impostor learns nothing, not even which
-//!    client key is calling.
+//!    closes the connection if they fail — *before* it sends any application
+//!    data, its own proof included, so an impostor never sees the client's
+//!    ML-DSA-87 key, its proof, or its payload. It does see what iroh's TLS
+//!    handshake already sent: the client's Ed25519 endpoint id, which links
+//!    its connections together when that id is long-lived.
 //! 3. The client sends its public key and its proof
 //!    ([`ClientKey::sign_session`]); the server checks the proof
 //!    ([`verify_client_session_signature`]) and that the key is on its
@@ -43,7 +45,8 @@
 //! since each of its two connections has a session of its own. Neither proof
 //! rests on iroh's Ed25519 endpoint ids: an attacker able to forge Ed25519 can
 //! pose as the server's endpoint id, but cannot sign as its ML-DSA-87 key, so
-//! the client closes the connection before it sends anything.
+//! the client closes the connection before it sends its ML-DSA-87 key, its
+//! proof, or any payload.
 //!
 //! Both verifiers also refuse any proof on a session whose key exchange was
 //! not ML-KEM-1024 ([`crate::crypto::is_ml_kem_1024`]). A dialing endpoint

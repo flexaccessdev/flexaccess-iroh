@@ -20,7 +20,7 @@ below are the CNSA 2.0 ones that advisory names.
 | Server authentication: the pin that selects the trusted key | SHA-384 fingerprint of the server's public key | [flexaccess-keys] | yes |
 | Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key on the server's authorized-keys file, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
 | Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519: routing only, no authentication rests on it | iroh | **no** |
-| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; [`auth`](../src/auth.rs) refuses any proof on such a session, so a client sends nothing over it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
+| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; [`auth`](../src/auth.rs) refuses any proof on such a session, so a client sends no application data over it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | Key exchange of the TLS to a relay, DNS-over-HTTPS and pkarr servers | X25519, when the server offers nothing better | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 
 Peer data never depends on the relay's TLS: a relayed connection is the same
@@ -86,7 +86,11 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
 2. The client checks them against the server key it pinned — in practice the
    71-character `SHA384:` fingerprint, which the server's operator reads with
    `flexaccess-keys show-auth-key --fingerprint` — and closes the connection if
-   they fail, before sending anything, its own proof included.
+   they fail, before sending any application data, its own proof included:
+   an impostor never sees the client's ML-DSA-87 key, proof or payload. It
+   does see the client's Ed25519 endpoint id, which iroh's TLS handshake
+   presents before any proof can be checked, so a long-lived client endpoint
+   id lets it link that client's connections.
 3. The client sends its public key and proof; the server checks it and its
    authorized-keys file before serving anything.
 
@@ -97,7 +101,8 @@ endpoint id and replay the signature. And checking only the dialed endpoint id,
 as iroh does, lets that attacker pose as the server. With both proofs bound to
 the session, an Ed25519 forger can still complete a TLS handshake under the
 server's endpoint id, but not the server's proof, so the client sends it
-nothing.
+neither its ML-DSA-87 key nor its proof nor any payload. (The handshake has
+already shown it the client's Ed25519 endpoint id; see step 2.)
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 The pin is SHA-384, the CNSA 2.0 hash: forging a server key that matches one is
@@ -124,7 +129,7 @@ a second preimage of SHA-384. A `SHA256:` fingerprint is not a pin.
   needs relays that speak ML-KEM and hold ML-DSA certificates (see below).
 - **A dial can complete X25519** with an endpoint that picks it. [`auth`](../src/auth.rs)
   refuses every proof on such a session, so a client of this crate closes it
-  before sending anything. A program that dials without checking a server
+  before sending any application data. A program that dials without checking a server
   proof has no such guard.
 - **AES-128-GCM can be negotiated** by a dialer that offers nothing else,
   because iroh requires the provider to carry it for QUIC Initial packets.

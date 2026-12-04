@@ -21,7 +21,7 @@ documentation, instead of being ported by hand into every repo.
 | `relay_failover` | the server-side home-relay failover: after 60 s without a connected home relay, take the wedged relay out of the relay map so the forced net report homes the endpoint on another configured relay, in place; put it back once a probe shows it connectable (likewise for relays left out at startup) |
 | `relay_health` (feature `relay-health`) | the on-demand `/healthz` check of the custom relays that status UIs show: unauthenticated, so it confirms a relay is up rather than that the token is accepted, and made under each relay URL's path prefix, where iroh dials the relay |
 | `crypto` | the TLS crypto provider every connection uses (aws-lc-rs): ML-KEM-1024 required on every connection an endpoint accepts, so on every connection between two endpoints of this crate; classical X25519 on connections it opens when the other side picks it (a relay without ML-KEM, or a peer not built with this crate); AES-256-GCM preferred; HTTPS relays need TLS 1.3 with X25519 or ML-KEM-1024; see [docs/cryptography.md](docs/cryptography.md) |
-| `auth` | the mutual, session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the server proves its key first and the client checks it against a pinned `SHA384:` fingerprint before sending anything, then the client proves its own; each proof signs its connection's TLS exporter output, so it verifies on that connection only and never rests on iroh's Ed25519 endpoint ids; each application passes its own domain-separation context |
+| `auth` | the mutual, session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the server proves its key first and the client checks it against a pinned `SHA384:` fingerprint before sending any application data, then the client proves its own; each proof signs its connection's TLS exporter output, so it verifies on that connection only and never rests on iroh's Ed25519 endpoint ids; each application passes its own domain-separation context |
 
 Deliberately **not** in it: ALPNs, handshake wire formats, QUIC transport
 tuning, connection-path status UIs, and anything else product-specific. Those
@@ -48,9 +48,31 @@ with exactly the version this crate does.
 
 The TLS backend is aws-lc-rs, the only rustls backend with ML-KEM: this crate
 turns iroh's default `tls-ring` off and `tls-aws-lc-rs` on, so a consumer
-builds AWS-LC's C code for every target, iOS and Android included. A consumer
-that also enables iroh's default features links ring too; that is harmless,
-since every endpoint built here is handed this crate's provider.
+builds AWS-LC's C code for every target, iOS and Android included. Every
+endpoint and TLS client built here is handed this crate's provider
+explicitly, so neither depends on which backend is the process default.
+
+The consumer's own process may, though. A consumer that keeps iroh's default
+features links ring as well, and with both backends enabled rustls cannot pick
+a process-default provider on its own: `rustls::ClientConfig::builder()` and
+`ServerConfig::builder()` then panic, in the consumer's code or in any
+dependency that calls them, unless one was installed first. Do one of:
+
+- **Keep one backend.** Depend on iroh with `default-features = false`, listing
+  the features you need with `tls-aws-lc-rs` and without `tls-ring`, and keep
+  rustls' `ring` feature off everywhere else in the graph.
+- **Install a default at startup**, before any TLS is set up:
+
+  ```rust
+  rustls::crypto::aws_lc_rs::default_provider()
+      .install_default()
+      .expect("no other process-default crypto provider was installed");
+  ```
+
+  Install rustls' stock aws-lc-rs provider, not
+  `flexaccess_iroh::crypto::crypto_provider()`: that one refuses classical key
+  exchange on every connection it accepts and speaks TLS 1.3 only, which is
+  right for iroh endpoints and wrong for the rest of a process.
 
 ## iroh version policy
 
@@ -81,6 +103,44 @@ iroh = { git = "https://github.com/<you>/iroh.git", branch = "<fork-branch>" }
 The fork's own `version` must satisfy this crate's range. If the fork also
 changes `iroh-base` or `iroh-relay`, patch those too. `Cargo.lock` still pins
 the fork commit exactly as a direct git dependency would.
+
+This crate also depends on `noq`, iroh's QUIC stack, directly:
+`crypto::is_ml_kem_1024` reads a connection's key exchange by downcasting
+iroh's handshake data to its `HandshakeData` type, which `noq` re-exports
+from `noq-proto`. The downcast only works when the `noq-proto` behind iroh's
+connections and the one this crate's `noq` dependency resolves to are the same
+package; another `noq-proto` elsewhere in the workspace does not matter. If
+the fork takes `noq-proto` from anywhere other than crates.io — its own
+workspace or another git source — patch it to that same source, and `noq`
+with it when the fork changes that too:
+
+```toml
+[patch.crates-io]
+iroh = { git = "https://github.com/<you>/iroh.git", branch = "<fork-branch>" }
+noq-proto = { git = "https://github.com/<you>/noq.git", branch = "<fork-branch>" }
+noq = { git = "https://github.com/<you>/noq.git", branch = "<fork-branch>" }
+```
+
+Otherwise the check fails closed: both verifiers in `auth` refuse every proof,
+even on ML-KEM-1024 sessions, and no client authenticates. To check, list the
+`noq-proto` packages in this crate's own dependency tree, which holds both
+paths:
+
+```sh
+cargo tree -p flexaccess-iroh -e normal --prefix none | grep '^noq-proto ' | grep -v '(\*)'
+```
+
+One line settles it. More than one is not a problem by itself — a fork can
+pull in an unrelated `noq-proto` — but a prompt to trace the two paths. Run
+`cargo pkgid noq-proto`, which lists the full spec of each copy when there are
+several, and invert the tree on each:
+
+```sh
+cargo tree -p flexaccess-iroh -e normal -i '<spec>' --depth 2
+```
+
+The paths agree when one copy's tree shows both `flexaccess-iroh` and `iroh`
+reaching it through `noq`.
 
 ### Raising the minimum
 
