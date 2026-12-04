@@ -45,13 +45,15 @@
 //! pose as the server's endpoint id, but cannot sign as its ML-DSA-87 key, so
 //! the client closes the connection before it sends anything.
 //!
-//! The server proof also closes the one classical key exchange left on a
-//! dial: a dialing endpoint completes X25519 if the endpoint it reaches picks
-//! it ([`crate::crypto`]), but a server of this crate never does — it requires
-//! ML-KEM-1024 — so a classical session can only be with an impostor, whose
-//! proof fails. Every session a client goes on to use is ML-KEM-1024 and
-//! authenticated with ML-DSA-87 both ways. The context guarantees a proof made
-//! for one application can never satisfy another that shares the key format.
+//! Both verifiers also refuse any proof on a session whose key exchange was
+//! not ML-KEM-1024 ([`crate::crypto::is_ml_kem_1024`]). A dialing endpoint
+//! completes X25519 if the endpoint it reaches picks it ([`crate::crypto`]);
+//! a server of this crate never does, but a holder of the server's key running
+//! another TLS stack could, and its proof would otherwise verify. With the
+//! check, every session a client sends its proof or data over is ML-KEM-1024
+//! and authenticated with ML-DSA-87 both ways, whatever the server runs. The
+//! context guarantees a proof made for one application can never satisfy
+//! another that shares the key format.
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -244,8 +246,9 @@ fn auth_message(context: &[u8], binding: &[u8; SESSION_BINDING_LENGTH]) -> Vec<u
 }
 
 /// Verify a client's base64url proof for `conn` under the presented `public`
-/// key and the application's domain-separation `context`. Whether `public` is
-/// authorized is the caller's check. Malformed input is simply `false`.
+/// key and the application's domain-separation `context`; `false` unless
+/// `conn` is ML-KEM-1024. Whether `public` is authorized is the caller's
+/// check. Malformed input is simply `false`.
 pub fn verify_client_session_signature(
     public: &PublicKey,
     context: &[u8],
@@ -255,10 +258,10 @@ pub fn verify_client_session_signature(
     verify_session(public, Role::Client, context, conn, signature_b64)
 }
 
-/// Verify a server's base64url proof for `conn`: the presented `public` key
-/// must be the one `pinned` names, and the proof must verify under it and the
-/// application's domain-separation `context`. Malformed input is simply
-/// `false`.
+/// Verify a server's base64url proof for `conn`: `conn` must be ML-KEM-1024,
+/// the presented `public` key must be the one `pinned` names, and the proof
+/// must verify under it and the application's domain-separation `context`.
+/// Malformed input is simply `false`.
 pub fn verify_server_session_signature(
     pinned: &Fingerprint,
     public: &PublicKey,
@@ -276,8 +279,9 @@ fn verify_session(
     conn: &Connection,
     signature_b64: &str,
 ) -> bool {
-    session_binding(role, context, conn)
-        .is_ok_and(|binding| verify_binding(public, context, &binding, signature_b64))
+    crate::crypto::is_ml_kem_1024(conn)
+        && session_binding(role, context, conn)
+            .is_ok_and(|binding| verify_binding(public, context, &binding, signature_b64))
 }
 
 fn verify_binding(
@@ -394,9 +398,13 @@ mod tests {
     }
 
     async fn endpoint() -> Endpoint {
+        endpoint_with(crate::crypto::crypto_provider()).await
+    }
+
+    async fn endpoint_with(provider: std::sync::Arc<rustls::crypto::CryptoProvider>) -> Endpoint {
         Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(crate::crypto::crypto_provider())
+            .crypto_provider(provider)
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -506,5 +514,34 @@ mod tests {
 
         client.close().await;
         server.close().await;
+    }
+
+    /// The genuine server key, proving itself correctly, on a session its
+    /// classical TLS stack settled on X25519: refused, so a client never sends
+    /// its proof or data over a classical session.
+    #[tokio::test]
+    async fn a_server_proof_on_a_classical_session_is_refused() {
+        use rustls::crypto::{CryptoProvider, aws_lc_rs};
+        let client = endpoint().await;
+        let classical_server = endpoint_with(std::sync::Arc::new(CryptoProvider {
+            kx_groups: vec![aws_lc_rs::kx_group::X25519],
+            ..aws_lc_rs::default_provider()
+        }))
+        .await;
+        let key = server_key();
+
+        let (dialed, accepted) = connect(&client, &classical_server).await;
+        assert!(!crate::crypto::is_ml_kem_1024(&dialed));
+        let sig = key.sign_session(CONTEXT, &accepted).unwrap();
+        assert!(!verify_server_session_signature(
+            &key.fingerprint(),
+            &key.public_key(),
+            CONTEXT,
+            &dialed,
+            &sig
+        ));
+
+        client.close().await;
+        classical_server.close().await;
     }
 }

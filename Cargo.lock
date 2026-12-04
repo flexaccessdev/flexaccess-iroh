@@ -840,6 +840,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "log",
  "n0-watcher",
+ "noq",
  "reqwest",
  "rustls",
  "serde",

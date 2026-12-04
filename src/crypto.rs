@@ -32,11 +32,18 @@
 //!   or ML-KEM-1024. One limited to TLS 1.2, or to P-256 / P-384, fails the
 //!   startup probe and the `relay-health` check.
 //!
+//! The provider decides what an endpoint *offers and accepts*; what a given
+//! connection *ended up with* is [`is_ml_kem_1024`]. [`crate::auth`] checks it
+//! before it accepts a proof, so a dial that completed X25519 is never trusted,
+//! whatever stack the peer runs.
+//!
 //! Endpoint identity stays iroh's Ed25519 key: iroh 1.6 has no other.
 //! Application authentication does not rest on it: [`crate::auth`] signs the
 //! TLS session itself with ML-DSA-87.
 
 use std::sync::Arc;
+
+use iroh::endpoint::Connection;
 
 use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SupportedKxGroup};
@@ -53,6 +60,16 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
         kx_groups: vec![kx_group::MLKEM1024, &OUTBOUND_X25519],
         ..aws_lc_rs::default_provider()
     })
+}
+
+/// Whether `conn`'s TLS key exchange was ML-KEM-1024, as its handshake
+/// reports it. `false` before the handshake completes, and if iroh's session
+/// ever stops reporting it in the form this crate reads: the check fails
+/// closed.
+pub fn is_ml_kem_1024(conn: &Connection) -> bool {
+    conn.handshake_data()
+        .and_then(|data| data.downcast::<noq::crypto::rustls::HandshakeData>().ok())
+        .is_some_and(|data| data.negotiated_key_exchange_group == Some(NamedGroup::MLKEM1024))
 }
 
 /// X25519 that starts a key exchange (this side's ClientHello, or its answer
@@ -157,6 +174,33 @@ mod tests {
 
     /// The outbound X25519 completes a key exchange against a classical
     /// answer — the relay case — and refuses to answer one itself.
+    /// A connection between two endpoints of this crate reports ML-KEM-1024
+    /// on both ends; a dial that a classical acceptor answered with X25519
+    /// comes up, and reports that it is not.
+    #[tokio::test]
+    async fn connections_report_their_key_exchange() {
+        let a = endpoint(crypto_provider()).await;
+        let b = endpoint(crypto_provider()).await;
+        let accepting = b.clone();
+        let accept = tokio::spawn(async move { accepting.accept().await.unwrap().await.unwrap() });
+        let dialed = a.connect(b.addr(), ALPN).await.unwrap();
+        let accepted = accept.await.unwrap();
+        assert!(is_ml_kem_1024(&dialed));
+        assert!(is_ml_kem_1024(&accepted));
+
+        let classical = endpoint(classical_provider()).await;
+        let accepting = classical.clone();
+        let accept = tokio::spawn(async move { accepting.accept().await.unwrap().await.unwrap() });
+        let dialed = a.connect(classical.addr(), ALPN).await.unwrap();
+        let accepted = accept.await.unwrap();
+        assert!(!is_ml_kem_1024(&dialed));
+        assert!(!is_ml_kem_1024(&accepted));
+
+        a.close().await;
+        b.close().await;
+        classical.close().await;
+    }
+
     #[test]
     fn x25519_only_starts_key_exchanges() {
         let ours = OUTBOUND_X25519.start().unwrap();

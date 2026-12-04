@@ -16,10 +16,11 @@ below are the CNSA 2.0 ones that advisory names.
 | Traffic encryption of those connections | AES-256-GCM, SHA-384: each offers it first, and the acceptor follows the dialer's order | [`crypto::crypto_provider`](../src/crypto.rs) | yes |
 | Traffic encryption of a connection whose dialer offers only AES-128-GCM | AES-128-GCM, SHA-256: iroh requires the provider to carry it, so an acceptor cannot refuse it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | QUIC Initial packets | AES-128-GCM under keys derived from public values (RFC 9001); protects no secret | QUIC | n/a |
-| Server authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key the client pinned by its `SHA256:` fingerprint | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
-| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key on the server's authorized-keys file | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
+| Server authentication: the proof | ML-DSA-87 signature of the TLS session's exported keying material, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
+| Server authentication: the pin that selects the trusted key | SHA-256 fingerprint of the server's public key; CNSA 2.0 lists SHA-384 and SHA-512 | [flexaccess-keys] | **no** |
+| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key on the server's authorized-keys file, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
 | Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519: routing only, no authentication rests on it | iroh | **no** |
-| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; a client never uses such a session, since only an impostor picks X25519 and it cannot pass the server proof | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
+| Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; [`auth`](../src/auth.rs) refuses any proof on such a session, so a client sends nothing over it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | Key exchange of the TLS to a relay, DNS-over-HTTPS and pkarr servers | X25519, when the server offers nothing better | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 
 Peer data never depends on the relay's TLS: a relayed connection is the same
@@ -58,9 +59,14 @@ Cost: an ML-KEM-1024 key share is 1568 bytes, so the ClientHello and the
 server's reply each span more than one UDP datagram (n0 notes the same for
 X25519MLKEM768 in [iroh#4191]).
 
-iroh offers no way to read which group a connection negotiated
-([iroh#4195]); the requirement is enforced by the provider, as n0 recommends,
-not checked after the fact.
+A dialing endpoint still completes X25519 with a peer that picks it — a
+server of this crate never does, but anything else holding its key could. So
+the requirement is also checked after the fact: iroh 1.6 reports the group a
+connection negotiated in its handshake data,
+[`crypto::is_ml_kem_1024`](../src/crypto.rs) reads it, and both verifiers of
+[`auth`](../src/auth.rs) refuse a proof on any session that is not
+ML-KEM-1024. A client therefore sends its proof and its data only over
+ML-KEM-1024, whatever stack the server runs.
 
 ## Authentication: mutual, bound to the session, not the endpoint id
 
@@ -95,6 +101,13 @@ nothing.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 
+The pin is a SHA-256 fingerprint, the one hash here CNSA 2.0 does not list:
+it names SHA-384 and SHA-512. Forging a server key that matches a pin is a
+second preimage of SHA-256, about 2^128 work even with Grover's algorithm, so
+this is a gap against the profile rather than a known attack. Closing it means
+a SHA-384 fingerprint in [flexaccess-keys], a change of its format not made
+yet.
+
 ## Not yet upgradable (advisory step 6)
 
 - **Endpoint identity is Ed25519.** iroh has no other identity algorithm and
@@ -111,12 +124,13 @@ Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
   `Authorization: Bearer` on the WebSocket upgrade. A future break of X25519
   would expose that token from a recorded connection and grant relay access
   for as long as the token stays valid; rotating the token limits that window.
-  Closing it needs either relays that speak ML-KEM or an iroh that takes a
-  separate provider for these connections.
-- **A dial can complete X25519** with an endpoint that picks it. A server of
-  this crate never does, so a client of this crate only gets such a session
-  from an impostor, whose server proof fails before the client sends anything.
-  A program that dials without checking a server proof has no such guard.
+  Their certificates are classical too, so an attacker with a quantum computer
+  at connection time could pose as a relay and receive the token. Closing it
+  needs relays that speak ML-KEM and hold ML-DSA certificates (see below).
+- **A dial can complete X25519** with an endpoint that picks it. [`auth`](../src/auth.rs)
+  refuses every proof on such a session, so a client of this crate closes it
+  before sending anything. A program that dials without checking a server
+  proof has no such guard.
 - **AES-128-GCM can be negotiated** by a dialer that offers nothing else,
   because iroh requires the provider to carry it for QUIC Initial packets.
   Between two endpoints of this crate the traffic cipher is AES-256-GCM.
@@ -136,9 +150,10 @@ configured by default; see [self-hosting.md](self-hosting.md).
 
 The mutual proofs leave one classical layer in a self-hosted setup: the TLS of
 an endpoint's connections to its relays, which carries the relay bearer token
-and which endpoint ids use which relay. Closing it needs both ends of that TLS
-to speak ML-KEM, and this crate does not do that yet. The path, for a
-deployment that wants it:
+and which endpoint ids use which relay. Closing it needs that TLS to be
+post-quantum in both of its jobs — its key exchange against recording, and the
+relay's certificate against impersonation — and this crate does not do that
+yet. The path, for a deployment that wants it:
 
 1. **A relay that speaks ML-KEM-1024.** Upstream's `iroh-relay` binary
    hard-codes rustls' ring backend, but the `iroh-relay` *library* takes a
@@ -159,9 +174,19 @@ deployment that wants it:
    instead of falling back. It applies to custom relays only, which already
    turn off n0's DNS and pkarr lookups; n0's public relays do not speak ML-KEM.
    mDNS plays no part: it finds addresses and sends no TLS.
+3. **ML-DSA relay certificates.** ML-KEM-1024 keeps a *recorded* relay
+   connection from being decrypted later, but the relay still proves who it is
+   with a classical (ECDSA or RSA) certificate, so an attacker with a quantum
+   computer at connection time could pose as the relay and receive the bearer
+   token. The relay therefore also needs a certificate chain signed with
+   ML-DSA-87 — in practice from a private CA the deployment runs — and its
+   endpoints need to trust that CA, through iroh's
+   `Endpoint::Builder::ca_tls_config`. rustls' aws-lc-rs provider, which this
+   crate already uses, signs and verifies ML-DSA-87 in TLS 1.3; the
+   [CNSA 2.0 TLS profile draft] specifies that combination.
 
 What it would add is post-quantum protection of the relay token and of relay
-metadata; peer data and authentication are post-quantum without it. What it
+metadata, against both recording and impersonation; peer data and authentication are post-quantum without it. What it
 would still leave is iroh's Ed25519 endpoint identity, which only a new iroh
 can replace. It is not implemented because it means building, shipping and
 maintaining a relay binary of our own, for metadata only.
@@ -169,5 +194,5 @@ maintaining a relay binary of our own, for metadata only.
 [flexaccess-keys]: https://github.com/flexaccessdev/flexaccess-keys
 [`pq-only-key-exchange` example]: https://github.com/n0-computer/iroh/blob/main/iroh/examples/pq-only-key-exchange.rs
 [iroh#4191]: https://github.com/n0-computer/iroh/issues/4191
-[iroh#4195]: https://github.com/n0-computer/iroh/issues/4195
+[CNSA 2.0 TLS profile draft]: https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/
 [iroh#4532]: https://github.com/n0-computer/iroh/discussions/4532

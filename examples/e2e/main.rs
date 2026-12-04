@@ -513,6 +513,14 @@ async fn exchange(
     if let Err(reason) = authenticate_server(&conn, &args.server_fingerprint, timeout).await {
         error!("Server authentication failed: {reason:#}");
         conn.close(0u32.into(), b"server unverified");
+        // Every stream frame this client ever built, counted by QUIC itself so
+        // a script can check it is none. Read after `close`: it takes the lock
+        // packets are built under, and afterwards no stream data is sent, so
+        // nothing written before it, queued or not, can escape the count.
+        info!(
+            "Sent the unverified server {} stream frames",
+            conn.stats().frame_tx.stream
+        );
         return Ok(ExitCode::from(EXIT_SERVER_UNVERIFIED));
     }
     info!("Server authenticated as {}", args.server_fingerprint);
@@ -685,14 +693,20 @@ async fn authenticate_server(
     pinned: &Fingerprint,
     timeout: Duration,
 ) -> Result<()> {
-    let mut stream = tokio::time::timeout(timeout, conn.accept_uni())
-        .await
-        .context("no proof from the server")?
-        .context("accepting the proof stream")?;
-    let line = stream
-        .read_to_end(MAX_AUTH_LINE)
-        .await
-        .context("reading the proof")?;
+    // One deadline for the whole proof, so a server that opens the stream and
+    // then stalls cannot hold the client.
+    let line = tokio::time::timeout(timeout, async {
+        let mut stream = conn
+            .accept_uni()
+            .await
+            .context("accepting the proof stream")?;
+        stream
+            .read_to_end(MAX_AUTH_LINE)
+            .await
+            .context("reading the proof")
+    })
+    .await
+    .context("no complete proof from the server in time")??;
     let line = String::from_utf8(line).context("proof is not UTF-8")?;
     let mut fields = line.split_whitespace();
     let (Some(public), Some(proof), None) = (fields.next(), fields.next(), fields.next()) else {
@@ -701,7 +715,7 @@ async fn authenticate_server(
     let public: PublicKey = public.parse().map_err(anyhow::Error::from)?;
     if !verify_server_session_signature(pinned, &public, AUTH_CONTEXT, conn, proof) {
         bail!(
-            "key {} is not {pinned}, or its proof is invalid",
+            "key {} is not {pinned}, or its proof is invalid, or the session is not ML-KEM-1024",
             public.fingerprint()
         );
     }

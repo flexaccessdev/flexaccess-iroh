@@ -33,6 +33,11 @@ futures = "0.3"
 # requires.
 iroh = { version = ">=1.6.0, <1.7.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 log = "0.4"
+# iroh's QUIC stack, only for the type `Connection::handshake_data()` returns:
+# `crypto::is_ml_kem_1024` reads the negotiated key exchange group from it.
+# iroh does not re-export it, so this must stay the version iroh itself uses;
+# a mismatch makes the downcast fail, which the check treats as not ML-KEM.
+noq = { version = "1.6.0", default-features = false, features = ["rustls"] }
 # `relay-health` only. `rustls-no-provider` is the exact reqwest feature iroh
 # already enables, so this adds no new TLS backend (no openssl); the probe hands
 # reqwest a config on this crate's aws-lc-rs provider and webpki-roots, so the

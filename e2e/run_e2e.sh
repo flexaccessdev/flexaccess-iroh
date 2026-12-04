@@ -7,7 +7,7 @@
 #
 #   0. a client pinning another server key refuses the server: it exits with
 #      the server-unverified status (4) and sends the server nothing, not even
-#      its own proof
+#      its own proof (QUIC counts zero stream frames sent)
 #   1. a client whose key is not in the server's authorized keys is refused:
 #      it exits with the auth status (3), sees the explicit rejection, never
 #      authenticates, and the server logs why, naming the key by fingerprint
@@ -163,8 +163,6 @@ record() {
 # ---------------------------------------------------------------------------
 log "[server-pin] a client pinning another server key sends the server nothing"
 OTHER_FINGERPRINT="$("$BIN" keygen "other server" --private-key-file "$WORK/other-server.key" --fingerprint)"
-client_lines() { grep -cE "authenticated successfully|Rejected client" "$SERVER_LOG" || true; }
-before="$(client_lines)"
 rc=0
 E2E_SERVER_FINGERPRINT="$OTHER_FINGERPRINT" \
     run_client "$WORK/client_pin.log" "$WORK/client.key" "should-not-send" || rc=$?
@@ -178,10 +176,10 @@ fi
 if grep -q "Authenticated as" "$WORK/client_pin.log"; then
     note "client authenticated to an unpinned server"; ok=1
 fi
-# Give a proof the client wrongly sent a moment to reach the server's log.
-sleep 1
-if [[ "$(client_lines)" != "$before" ]]; then
-    note "the server received a client proof"; ok=1
+# Counted by the client's QUIC stack, not by what reached the server: any
+# byte of a proof or payload written before the pin check is a stream frame.
+if ! grep -q "Sent the unverified server 0 stream frames" "$WORK/client_pin.log"; then
+    note "client sent stream data to the unverified server"; ok=1
 fi
 [[ "$ok" -eq 0 ]] || dump_log "$WORK/client_pin.log"
 record server-pin "$ok"
