@@ -105,7 +105,7 @@ neither its ML-DSA-87 key nor its proof nor any payload. (The handshake has
 already shown it the client's Ed25519 endpoint id; see step 2.)
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
-The pin is SHA-384, the CNSA 2.0 hash: forging a server key that matches one is
+The pin is SHA-384, a CNSA 2.0 hash: forging a server key that matches one is
 a second preimage of SHA-384. A `SHA256:` fingerprint is not a pin.
 
 ## Not yet upgradable (advisory step 6)
