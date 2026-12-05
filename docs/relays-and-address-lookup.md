@@ -348,7 +348,8 @@ requested, hits the relay's **unauthenticated** HTTP health endpoint, and so
 confirms the relay is *up*, not that the token is accepted. Token validation is
 the startup probe's job. It asks for `healthz` under the relay URL's path, the
 way iroh joins `relay` to dial it, so a relay served under a path prefix
-(`https://relay.example.com/prefix/`) is checked at `/prefix/healthz`.
+(`https://relay.example.com/prefix/`) is checked at `/prefix/healthz`. A
+`wss://` or `ws://` relay URL is checked over `https://` or `http://`.
 
 [tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
 [ezvpn]: https://github.com/flexaccessdev/ezvpn
