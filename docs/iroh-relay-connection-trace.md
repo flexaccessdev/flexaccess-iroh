@@ -10,11 +10,14 @@ same for all three. For deployment instructions see
 
 Verified 2026-07-19 with iroh-relay 1.0.2 and cloudflared 2026.7.2 — iroh-relay
 behind Cloudflare Tunnel works with **both** quick tunnels (`*.trycloudflare.com`)
-and named tunnels (custom domains). [tunnel-rs]'s relay-only e2e test — the
-reference check for a self-hosted relay — passes end to end against it:
+and named tunnels (custom domains): a relay-only end-to-end run passes against
+it. The reference check for a self-hosted relay is this crate's own relay-only
+e2e suite ([e2e/README.md](../e2e/README.md)), which puts the shared endpoint
+builder and auth transcript through the relay with nothing product-specific on
+top:
 
 ```bash
-./test-scripts/run_e2e.sh --relay-url https://relay.example.com --relay-only
+./e2e/run_e2e.sh --relay-url https://relay.example.com --relay-only
 ```
 
 An earlier version of this document claimed named tunnels fail because HTTP/2
