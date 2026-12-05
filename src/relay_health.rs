@@ -10,7 +10,8 @@
 //! The route is joined onto the relay URL as a relative path, the way iroh
 //! joins `relay` to dial the relay, so a relay served under a path prefix
 //! (`https://example.com/prefix/`) is checked under that prefix and not at the
-//! host's root.
+//! host's root. A `ws://` or `wss://` relay URL is checked over `http://` or
+//! `https://`.
 
 use std::time::Duration;
 
@@ -89,8 +90,26 @@ pub async fn probe_custom_relay_health(relay_config: &RelayConfig) -> Vec<Custom
 
 /// The `/healthz` URL of a relay. `RelayUrl` always ends its path in `/`, so
 /// the relative join keeps a path prefix instead of replacing its last segment.
+/// A `ws://` or `wss://` relay URL, which iroh accepts as well as `http://` and
+/// `https://`, is checked over `http://` or `https://`: `/healthz` is plain
+/// HTTP, and the HTTP client fetches no other scheme. Any username and password
+/// in the relay URL are dropped: `/healthz` takes no credentials, and the HTTP
+/// client would otherwise send them as a Basic `Authorization` header.
 fn relay_healthz_url(url: &RelayUrl) -> Result<reqwest::Url, String> {
-    url.join(HEALTHZ_RELATIVE_PATH).map_err(|e| e.to_string())
+    let mut healthz = url.join(HEALTHZ_RELATIVE_PATH).map_err(|e| e.to_string())?;
+    healthz
+        .set_username("")
+        .and_then(|()| healthz.set_password(None))
+        .map_err(|()| format!("cannot remove the credentials from {url}"))?;
+    let http_scheme = match healthz.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        _ => return Ok(healthz),
+    };
+    healthz
+        .set_scheme(http_scheme)
+        .map_err(|()| format!("cannot check {healthz} over {http_scheme}"))?;
+    Ok(healthz)
 }
 
 /// Probe one relay's `/healthz`. `working` is `Some(true)` on a 2xx response,
@@ -157,6 +176,55 @@ mod tests {
             healthz("https://relay.example.com/vpn"),
             "https://relay.example.com/vpn/healthz"
         );
+    }
+
+    #[test]
+    fn healthz_url_uses_http_for_websocket_relay_urls() {
+        // iroh dials an http(s) relay URL over WebSockets and accepts ws(s)
+        // ones too, but /healthz is plain HTTP(S).
+        let healthz = |relay: &str| {
+            let relay: RelayUrl = relay.parse().unwrap();
+            relay_healthz_url(&relay).unwrap().to_string()
+        };
+        assert_eq!(
+            healthz("wss://relay.example.com/vpn/"),
+            "https://relay.example.com/vpn/healthz"
+        );
+        assert_eq!(
+            healthz("ws://127.0.0.1:3340"),
+            "http://127.0.0.1:3340/healthz"
+        );
+    }
+
+    #[test]
+    fn healthz_url_drops_credentials() {
+        let healthz = |relay: &str| {
+            let relay: RelayUrl = relay.parse().unwrap();
+            relay_healthz_url(&relay).unwrap().to_string()
+        };
+        assert_eq!(
+            healthz("ws://user:secret@127.0.0.1:3340"),
+            "http://127.0.0.1:3340/healthz"
+        );
+        assert_eq!(
+            healthz("https://user:secret@relay.example.com/vpn/"),
+            "https://relay.example.com/vpn/healthz"
+        );
+        assert_eq!(
+            healthz("wss://user@relay.example.com"),
+            "https://relay.example.com/healthz"
+        );
+    }
+
+    #[tokio::test]
+    async fn probes_a_ws_relay_url_over_http() {
+        let origin = spawn_http_server(&["/healthz"]).await;
+        let ws = origin.replacen("http://", "ws://", 1);
+        let config = RelayConfig::from_urls(std::slice::from_ref(&ws)).unwrap();
+
+        let health = probe_custom_relay_health(&config).await;
+
+        assert_eq!(health[0].working, Some(true), "{:?}", health[0].error);
     }
 
     /// A one-request-per-connection HTTP server that answers 200 on the paths
