@@ -92,9 +92,15 @@ pub async fn probe_custom_relay_health(relay_config: &RelayConfig) -> Vec<Custom
 /// the relative join keeps a path prefix instead of replacing its last segment.
 /// A `ws://` or `wss://` relay URL, which iroh accepts as well as `http://` and
 /// `https://`, is checked over `http://` or `https://`: `/healthz` is plain
-/// HTTP, and the HTTP client fetches no other scheme.
+/// HTTP, and the HTTP client fetches no other scheme. Any username and password
+/// in the relay URL are dropped: `/healthz` takes no credentials, and the HTTP
+/// client would otherwise send them as a Basic `Authorization` header.
 fn relay_healthz_url(url: &RelayUrl) -> Result<reqwest::Url, String> {
     let mut healthz = url.join(HEALTHZ_RELATIVE_PATH).map_err(|e| e.to_string())?;
+    healthz
+        .set_username("")
+        .and_then(|()| healthz.set_password(None))
+        .map_err(|()| format!("cannot remove the credentials from {url}"))?;
     let http_scheme = match healthz.scheme() {
         "ws" => "http",
         "wss" => "https",
@@ -187,6 +193,26 @@ mod tests {
         assert_eq!(
             healthz("ws://127.0.0.1:3340"),
             "http://127.0.0.1:3340/healthz"
+        );
+    }
+
+    #[test]
+    fn healthz_url_drops_credentials() {
+        let healthz = |relay: &str| {
+            let relay: RelayUrl = relay.parse().unwrap();
+            relay_healthz_url(&relay).unwrap().to_string()
+        };
+        assert_eq!(
+            healthz("ws://user:secret@127.0.0.1:3340"),
+            "http://127.0.0.1:3340/healthz"
+        );
+        assert_eq!(
+            healthz("https://user:secret@relay.example.com/vpn/"),
+            "https://relay.example.com/vpn/healthz"
+        );
+        assert_eq!(
+            healthz("wss://user@relay.example.com"),
+            "https://relay.example.com/healthz"
         );
     }
 
