@@ -755,11 +755,12 @@ async fn authenticate_server(
 
 fn keygen(args: KeygenArgs) -> Result<()> {
     let key = PrivateKey::generate().map_err(anyhow::Error::from)?;
+    // The key file holds no comment; it names the client in its entry, built
+    // first so an invalid comment leaves no key file behind.
+    let entry = AuthorizedKey::new(key.public_key().fingerprint(), &args.comment)
+        .map_err(anyhow::Error::from)?;
     let key_file = key.to_key_file(SystemTime::now());
     flexaccess_keys::write_private_key_file(&args.private_key_file, &key_file, false)
-        .map_err(anyhow::Error::from)?;
-    // The key file holds no comment; it names the client in its entry.
-    let entry = AuthorizedKey::new(key.public_key().fingerprint(), &args.comment)
         .map_err(anyhow::Error::from)?;
     if let Some(path) = &args.authorized_keys {
         let mut file = std::fs::OpenOptions::new()
