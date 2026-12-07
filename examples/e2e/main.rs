@@ -36,7 +36,9 @@ use flexaccess_iroh::auth::{
 use flexaccess_iroh::endpoint::{
     CreatedEndpoint, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
 };
-use flexaccess_iroh::flexaccess_keys::{self, AuthorizedKeys, Fingerprint, PrivateKey, PublicKey};
+use flexaccess_iroh::flexaccess_keys::{
+    self, AuthorizedKey, AuthorizedKeys, Fingerprint, PrivateKey, PublicKey,
+};
 use flexaccess_iroh::relay::RelayConfig;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig};
@@ -232,7 +234,7 @@ struct ClientArgs {
 
 #[derive(Args)]
 struct KeygenArgs {
-    /// Authorized-key comment naming the client.
+    /// Comment naming the client in its authorized-keys entry.
     comment: String,
     /// Where to write the private key file (created with mode 0600).
     #[arg(long)]
@@ -240,7 +242,8 @@ struct KeygenArgs {
     /// Append the key's authorized-keys entry to this file.
     #[arg(long)]
     authorized_keys: Option<PathBuf>,
-    /// Print the key's fingerprint instead of its authorized-keys entry.
+    /// Print the key's `SHA384:` server fingerprint instead of its
+    /// `mldsa87-sha384:` authorized-keys entry.
     #[arg(long)]
     fingerprint: bool,
 }
@@ -752,13 +755,12 @@ async fn authenticate_server(
 
 fn keygen(args: KeygenArgs) -> Result<()> {
     let key = PrivateKey::generate().map_err(anyhow::Error::from)?;
-    let key_file = key
-        .to_key_file(&args.comment, SystemTime::now())
+    // The key file holds no comment; it names the client in its entry, built
+    // first so an invalid comment leaves no key file behind.
+    let entry = AuthorizedKey::new(key.public_key().fingerprint(), &args.comment)
         .map_err(anyhow::Error::from)?;
+    let key_file = key.to_key_file(SystemTime::now());
     flexaccess_keys::write_private_key_file(&args.private_key_file, &key_file, false)
-        .map_err(anyhow::Error::from)?;
-    let entry = key
-        .authorized_key(&args.comment)
         .map_err(anyhow::Error::from)?;
     if let Some(path) = &args.authorized_keys {
         let mut file = std::fs::OpenOptions::new()
