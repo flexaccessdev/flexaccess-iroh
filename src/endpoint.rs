@@ -273,11 +273,14 @@ pub struct EndpointOptions {
     /// product-specific by design — a VPN's datagram path and a proxy's
     /// stream path want different settings.
     pub transport_config: QuicTransportConfig,
-    /// Whether to publish this endpoint's address to n0's pkarr DNS when on the
-    /// default relays (a no-op with custom relays, where internet discovery is
-    /// off). A server with a persistent identity publishes so clients can
-    /// resolve it by id; a client that only dials out should not advertise
-    /// itself.
+    /// Whether this endpoint announces itself, wherever the endpoint has a
+    /// place to: to n0's pkarr DNS when on the default relays (with custom
+    /// relays internet discovery is off, and nothing is published there), and
+    /// on the local network over mDNS with the `mdns` feature. A server
+    /// publishes so clients can find it by id; a client that only dials out
+    /// does not, and so tells neither n0 nor its local network its endpoint
+    /// id, its addresses or its relay. Finding *other* endpoints does not
+    /// depend on it: an endpoint that does not publish still looks peers up.
     pub publish_address: bool,
     /// Reach peers **only** through the configured relays: the direct IP
     /// transports are dropped and no address lookup of any kind (n0 internet
@@ -303,7 +306,11 @@ pub struct EndpointOptions {
 ///   via whichever relay the peer is homed on.
 ///
 /// With the `mdns` feature, mDNS local-network discovery is added independent
-/// of the relay mode (except on iOS, where it is compiled out).
+/// of the relay mode (except on iOS, where it is compiled out): every
+/// endpoint looks peers up over it, and only one with
+/// [`EndpointOptions::publish_address`] set announces itself on it. An mDNS
+/// announcement carries the endpoint id, its direct addresses and its home
+/// relay URL, unauthenticated and to everyone on the local network.
 ///
 /// [`EndpointOptions::relay_only`] overrides all of that: the IP transports
 /// are cleared and no address lookup at all is added.
@@ -331,7 +338,10 @@ pub fn endpoint_builder(relay_config: &RelayConfig, options: EndpointOptions) ->
     }
     #[cfg(all(feature = "mdns", not(target_os = "ios")))]
     {
-        builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
+        builder = builder.address_lookup(
+            iroh_mdns_address_lookup::MdnsAddressLookup::builder()
+                .advertise(options.publish_address),
+        );
     }
 
     builder

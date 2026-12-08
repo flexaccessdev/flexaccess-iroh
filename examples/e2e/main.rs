@@ -5,7 +5,7 @@
 //! the shared builder, runs the shared home-relay failover beside its accept
 //! loop, and answers each connection with the mutual auth transcript from
 //! [`flexaccess_iroh::auth`] — its own proof first, then a check of the
-//! client's — followed by an echo of the client's message, then echoes every
+//! client's, which it waits for only so long — followed by an echo of the client's message, then echoes every
 //! further stream the client opens. A `client` builds an ephemeral endpoint the
 //! same way, dials the server through the configured relays, checks the
 //! server's proof against the pinned fingerprint before sending any data,
@@ -78,6 +78,10 @@ const MAX_STATUS_LINE: usize = 4 * 1024;
 /// bytes), a space, a base64url signature (6170 bytes) and a newline are 9640
 /// bytes, so it never eats into the message.
 const MAX_AUTH_LINE: usize = 16 * 1024;
+
+/// How long a server waits for a client's first request, its proof included,
+/// once it has sent its own proof.
+const CLIENT_PROOF_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a server waits for a client to close after answering it.
 const CLIENT_CLOSE_GRACE: Duration = Duration::from_secs(10);
@@ -363,11 +367,19 @@ async fn serve(
         .await
         .context("sending proof")?;
     proof_stream.finish().context("finishing proof")?;
-    let (mut send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
-    let request = recv
-        .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
-        .await
-        .context("reading request")?;
+    // One deadline for the client's whole first request: the server has
+    // proved itself to a peer it knows nothing about yet, and holds the
+    // connection for it no longer than this.
+    let (mut send, request) = tokio::time::timeout(CLIENT_PROOF_TIMEOUT, async {
+        let (send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
+        let request = recv
+            .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
+            .await
+            .context("reading request")?;
+        anyhow::Ok((send, request))
+    })
+    .await
+    .context("no complete request from the client in time")??;
     let request = String::from_utf8(request).context("request is not UTF-8")?;
     let mut lines = request.lines();
     let auth_line = lines.next().context("request without an auth line")?;
@@ -440,13 +452,15 @@ fn authenticate(
     let public: PublicKey = public
         .parse()
         .map_err(|e| format!("invalid public key: {e}"))?;
-    if !verify_client_session_signature(&public, AUTH_CONTEXT, conn, signature) {
+    // Looked up here only to say which check failed, and for the comment:
+    // the verifier refuses a key that is not listed by itself.
+    let Some(comment) = authorized.comment(&public) else {
+        return Err(format!("key {} is not authorized", public.fingerprint()));
+    };
+    if !verify_client_session_signature(authorized, &public, AUTH_CONTEXT, conn, signature) {
         return Err(format!("invalid signature for {}", public.fingerprint()));
     }
-    match authorized.comment(&public) {
-        Some(comment) => Ok(comment.to_string()),
-        None => Err(format!("key {} is not authorized", public.fingerprint())),
-    }
+    Ok(comment.to_string())
 }
 
 // ---------------------------------------------------------------------------

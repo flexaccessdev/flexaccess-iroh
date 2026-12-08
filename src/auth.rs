@@ -35,9 +35,30 @@
 //!    handshake already sent: the client's Ed25519 endpoint id, which links
 //!    its connections together when that id is long-lived.
 //! 3. The client sends its public key and its proof
-//!    ([`ClientKey::sign_session`]); the server checks the proof
-//!    ([`verify_client_session_signature`]) and that the key is on its
-//!    authorized-keys file before it serves anything.
+//!    ([`ClientKey::sign_session`]); the server checks that the key is on its
+//!    authorized-keys file and that the proof is the key's, in one call
+//!    ([`verify_client_session_signature`]), before it serves anything.
+//!
+//! ## What the application owes it
+//! - **No 0-RTT.** iroh leaves TLS session resumption and early data on, at
+//!   both ends. A proof cannot travel as early data: it signs the exporter of
+//!   the *completed* handshake, which the client does not have while it sends
+//!   0-RTT, and which differs on every connection, a resumed one included, so
+//!   a replayed early-data flight never carries a proof that verifies. But
+//!   step 2 is only as good as the client's order: one that dials with
+//!   `Connecting::into_0rtt` sends its early data before it has seen the
+//!   server's proof, to whoever answers. A client of this transcript dials
+//!   with a plain `Endpoint::connect` and sends nothing before step 2; a
+//!   server that accepts with `Accepting::into_0rtt` must not act on a stream
+//!   before step 3 (`RecvStream::is_0rtt` tells an early one).
+//! - **A deadline on each proof.** The server proves itself first, to a peer
+//!   it knows nothing about: whoever reaches its endpoint with its ALPN costs
+//!   it an ML-KEM-1024 key exchange and an ML-DSA-87 signature, and learns
+//!   its public key. That is the price of the client never showing its key to
+//!   an impostor, and it is why nothing a server holds for a connection
+//!   should wait on step 3 without a limit: this module sets none, since the
+//!   wire format around the proofs is the application's. Likewise a client
+//!   bounds its wait for step 1.
 //!
 //! ## What it protects against
 //! The exported bytes are unique to one TLS session, so a proof verifies on
@@ -249,17 +270,24 @@ fn auth_message(context: &[u8], binding: &[u8; SESSION_BINDING_LENGTH]) -> Vec<u
     msg
 }
 
-/// Verify a client's base64url proof for `conn` under the presented `public`
-/// key and the application's domain-separation `context`; `false` unless
-/// `conn` is ML-KEM-1024. Whether `public` is authorized is the caller's
-/// check. Malformed input is simply `false`.
+/// Verify a client's base64url proof for `conn`: the presented `public` key
+/// must be one `authorized` lists, `conn` must be ML-KEM-1024, and the proof
+/// must verify under that key and the application's domain-separation
+/// `context`. Malformed input is simply `false`.
+///
+/// The key is looked up first: anyone can make a keypair and prove it, so a
+/// proof alone admits nobody, and a key that is not listed costs the server
+/// one hash and no signature check. The entry's comment, for a log line, is
+/// [`AuthorizedKeys::comment`].
 pub fn verify_client_session_signature(
+    authorized: &AuthorizedKeys,
     public: &PublicKey,
     context: &[u8],
     conn: &Connection,
     signature_b64: &str,
 ) -> bool {
-    verify_session(public, Role::Client, context, conn, signature_b64)
+    authorized.contains(public)
+        && verify_session(public, Role::Client, context, conn, signature_b64)
 }
 
 /// Verify a server's base64url proof for `conn`: `conn` must be ML-KEM-1024,
@@ -303,7 +331,7 @@ fn verify_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flexaccess_keys::{PRIVATE_KEY_PREFIX, PUBLIC_KEY_PREFIX};
+    use flexaccess_keys::{AuthorizedKey, PRIVATE_KEY_PREFIX, PUBLIC_KEY_PREFIX};
     use iroh::RelayMode;
     use iroh::endpoint::{Endpoint, presets};
 
@@ -312,6 +340,15 @@ mod tests {
 
     fn server_key() -> ServerKey {
         PrivateKey::generate().unwrap().into()
+    }
+
+    /// An authorized-keys file listing `keys`.
+    fn authorized(keys: &[&PublicKey]) -> AuthorizedKeys {
+        let entries: Vec<String> = keys
+            .iter()
+            .map(|key| AuthorizedKey::from(key.fingerprint()).to_string())
+            .collect();
+        flexaccess_keys::parse_authorized_key_entries(&entries, "test").unwrap()
     }
 
     #[test]
@@ -431,16 +468,19 @@ mod tests {
         let client = endpoint().await;
         let server = endpoint().await;
         let key = ClientKey::generate().unwrap();
+        let authorized = authorized(&[&key.public_key()]);
 
         let (dialed, accepted) = connect(&client, &server).await;
         let sig = key.sign_session(CONTEXT, &dialed).unwrap();
         assert!(verify_client_session_signature(
+            &authorized,
             &key.public_key(),
             CONTEXT,
             &accepted,
             &sig
         ));
         assert!(!verify_client_session_signature(
+            &authorized,
             &key.public_key(),
             b"other-app-auth-v1",
             &accepted,
@@ -449,9 +489,56 @@ mod tests {
 
         let (_, other_accepted) = connect(&client, &server).await;
         assert!(!verify_client_session_signature(
+            &authorized,
             &key.public_key(),
             CONTEXT,
             &other_accepted,
+            &sig
+        ));
+
+        client.close().await;
+        server.close().await;
+    }
+
+    /// A genuine proof, on its own connection, by a key the server does not
+    /// list: refused. Anyone can make a keypair and prove it, so the proof
+    /// alone admits nobody.
+    #[tokio::test]
+    async fn a_client_proof_by_an_unlisted_key_is_refused() {
+        let client = endpoint().await;
+        let server = endpoint().await;
+        let listed = ClientKey::generate().unwrap();
+        let unlisted = ClientKey::generate().unwrap();
+
+        let (dialed, accepted) = connect(&client, &server).await;
+        let sig = unlisted.sign_session(CONTEXT, &dialed).unwrap();
+        for authorized in [
+            authorized(&[&listed.public_key()]),
+            AuthorizedKeys::default(),
+        ] {
+            assert!(!verify_client_session_signature(
+                &authorized,
+                &unlisted.public_key(),
+                CONTEXT,
+                &accepted,
+                &sig
+            ));
+        }
+        // The same proof passes once the key is listed, so it was the
+        // listing that refused it.
+        assert!(verify_client_session_signature(
+            &authorized(&[&listed.public_key(), &unlisted.public_key()]),
+            &unlisted.public_key(),
+            CONTEXT,
+            &accepted,
+            &sig
+        ));
+        // Nor does a listed key vouch for another's proof.
+        assert!(!verify_client_session_signature(
+            &authorized(&[&listed.public_key()]),
+            &listed.public_key(),
+            CONTEXT,
+            &accepted,
             &sig
         ));
 
@@ -490,8 +577,10 @@ mod tests {
             &impostor_sig
         ));
 
-        // A server proof is never a client proof, nor the reverse.
+        // A server proof is never a client proof, nor the reverse, even
+        // with the server's key on the authorized-keys file.
         assert!(!verify_client_session_signature(
+            &authorized(&[&key.public_key()]),
             &key.public_key(),
             CONTEXT,
             &accepted,

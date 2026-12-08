@@ -91,10 +91,13 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
    does see the client's Ed25519 endpoint id, which iroh's TLS handshake
    presents before any proof can be checked, so a long-lived client endpoint
    id lets it link that client's connections.
-3. The client sends its public key and proof; the server checks the proof, and
-   that the key's SHA-384 is listed in its authorized-keys file as a
-   `mldsa87-sha384:` entry (which `flexaccess-keys show-auth-key` prints),
-   before serving anything.
+3. The client sends its public key and proof; the server checks that the
+   key's SHA-384 is listed in its authorized-keys file as a `mldsa87-sha384:`
+   entry (which `flexaccess-keys show-auth-key` prints), and then the proof,
+   before serving anything. Both are one call
+   (`auth::verify_client_session_signature`, which takes the authorized keys):
+   anyone can make a keypair and prove it, so a proof alone admits nobody, and
+   a key that is not listed costs the server one hash and no signature check.
 
 Signing the endpoint id instead, as this crate once did and as n0 suggests for
 a post-quantum identity layer in the [iroh#4532] discussion, ties the proof to
@@ -105,6 +108,40 @@ the session, an Ed25519 forger can still complete a TLS handshake under the
 server's endpoint id, but not the server's proof, so the client sends it
 neither its ML-DSA-87 key nor its proof nor any payload. (The handshake has
 already shown it the client's Ed25519 endpoint id; see step 2.)
+
+### Session resumption and 0-RTT
+
+iroh 1.6 leaves TLS 1.3 session resumption and early data on, at both ends.
+Neither weakens the transcript:
+
+- A resumed session is still a key exchange. rustls resumes only with a fresh
+  key share (`psk_dhe_ke`), which an accepting endpoint of this crate answers
+  through the same provider, so it is ML-KEM-1024 or refused, and
+  `crypto::is_ml_kem_1024` reads the group of the session at hand. Its
+  exporter output is its own, so a proof made on the session a ticket came
+  from does not verify on the session that resumes it.
+- A proof cannot be early data. It signs the exporter of the *completed*
+  handshake, which the client does not have while it sends 0-RTT, so a
+  replayed early-data flight never carries a proof that verifies.
+
+What 0-RTT would break is the order, and that is the application's to keep:
+a client that dialed with `Connecting::into_0rtt` would send its early data
+before it had seen the server's proof, to whoever answered. A client of this
+transcript dials with a plain `Endpoint::connect`; none of the three programs
+uses 0-RTT. [`auth`](../src/auth.rs) says the same to applications.
+
+### What the server gives before it knows the client
+
+The server proves itself first, so that a client never shows its key to an
+impostor. The price is on the server's side: whoever reaches its endpoint with
+its ALPN costs it an ML-KEM-1024 key exchange and an ML-DSA-87 signature, and
+learns its ML-DSA-87 public key, before the server knows anything about them.
+The signature is of no use elsewhere: it covers this session's exporter output
+under the server's label, which the peer cannot choose. What limits the cost
+is what limits who reaches the endpoint at all (the relay token, an endpoint
+id that is not public) and a deadline on the client's proof, which is the
+application's: the transcript's wire format is, and this crate sets none. The
+e2e harness's server gives a client 30 s for its first request.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 The pin and the authorized-keys entries are SHA-384, a CNSA 2.0 hash: forging
@@ -125,7 +162,9 @@ a pin's `SHA384:` so that neither is accepted in place of the other.
 - **Relay, DNS-over-HTTPS and pkarr TLS use X25519.** It carries no peer
   data, but it does carry metadata — which endpoint ids use which relay — and,
   for custom relays with a token, the shared relay bearer token, sent as
-  `Authorization: Bearer` on the WebSocket upgrade. A future break of X25519
+  `Authorization: Bearer` on the WebSocket upgrade (never without TLS, except
+  to a relay on the same machine: `relay::RelayConfig` refuses a token with
+  any other `http://` or `ws://` relay URL). A future break of X25519
   would expose that token from a recorded connection and grant relay access
   for as long as the token stays valid; rotating the token limits that window.
   Their certificates are classical too, so an attacker with a quantum computer

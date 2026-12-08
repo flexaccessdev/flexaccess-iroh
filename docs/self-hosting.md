@@ -215,7 +215,12 @@ drop the old one.
 
 Then configure the same token on **both** sides of every program. It is only
 ever accepted alongside custom relay URLs — supplying it without them is a hard
-configuration error in all three programs.
+configuration error in all three programs. So is supplying it with a relay URL
+that is dialed without TLS (`http://` or `ws://`), unless that relay is on the
+same machine (a loopback address or `localhost`): the token is a header on the
+relay connection, and without TLS anyone on the path reads it. A relay with a
+token is reached at an `https://` URL: its own TLS, or the proxy or tunnel in
+front of it.
 
 | Repo | Config key | CLI | Env |
 |---|---|---|---|
