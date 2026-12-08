@@ -55,10 +55,12 @@
 //!   it knows nothing about: whoever reaches its endpoint with its ALPN costs
 //!   it an ML-KEM-1024 key exchange and an ML-DSA-87 signature, and learns
 //!   its public key. That is the price of the client never showing its key to
-//!   an impostor, and it is why nothing a server holds for a connection
-//!   should wait on step 3 without a limit: this module sets none, since the
-//!   wire format around the proofs is the application's. Likewise a client
-//!   bounds its wait for step 1.
+//!   an impostor, and it is why a server puts one deadline on the whole
+//!   exchange, from accepting the connection to its answer to step 3: this
+//!   module sets none, since the wire format around the proofs is the
+//!   application's. The deadline covers the server's own writes too, step 1
+//!   included, which wait on stream and flow-control credit that the peer
+//!   grants. Likewise a client bounds its wait for step 1.
 //!
 //! ## What it protects against
 //! The exported bytes are unique to one TLS session, so a proof verifies on

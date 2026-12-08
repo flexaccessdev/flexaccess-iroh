@@ -139,9 +139,12 @@ learns its ML-DSA-87 public key, before the server knows anything about them.
 The signature is of no use elsewhere: it covers this session's exporter output
 under the server's label, which the peer cannot choose. What limits the cost
 is what limits who reaches the endpoint at all (the relay token, an endpoint
-id that is not public) and a deadline on the client's proof, which is the
-application's: the transcript's wire format is, and this crate sets none. The
-e2e harness's server gives a client 30 s for its first request.
+id that is not public) and a deadline on the proof exchange, which is the
+application's: the transcript's wire format is, and this crate sets none. It
+runs from accepting the connection to the server's answer to the client's
+proof, and covers the server's own writes, which wait on stream and
+flow-control credit that the peer grants. The e2e harness's server gives a
+connection 30 s for all of it.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
 The pin and the authorized-keys entries are SHA-384, a CNSA 2.0 hash: forging
@@ -162,9 +165,11 @@ a pin's `SHA384:` so that neither is accepted in place of the other.
 - **Relay, DNS-over-HTTPS and pkarr TLS use X25519.** It carries no peer
   data, but it does carry metadata — which endpoint ids use which relay — and,
   for custom relays with a token, the shared relay bearer token, sent as
-  `Authorization: Bearer` on the WebSocket upgrade (never without TLS, except
-  to a relay on the same machine: `relay::RelayConfig` refuses a token with
-  any other `http://` or `ws://` relay URL). A future break of X25519
+  `Authorization: Bearer` on the WebSocket upgrade (never without TLS:
+  `relay::RelayConfig` refuses a token with any relay URL but an `https://`
+  or `wss://` one, and can hold no such pairing, its custom relays being
+  private to it).
+  A future break of X25519
   would expose that token from a recorded connection and grant relay access
   for as long as the token stays valid; rotating the token limits that window.
   Their certificates are classical too, so an attacker with a quantum computer

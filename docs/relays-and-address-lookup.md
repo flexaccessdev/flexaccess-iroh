@@ -132,15 +132,18 @@ receive one and the feature is inert in default mode. Blank/whitespace-only
 tokens normalize to "no token" rather than erroring. Server and clients sharing a
 private relay must configure the same token.
 
-It is also **never sent unencrypted off the machine**. iroh dials an `http://`
-or `ws://` relay URL without TLS, where the header would be readable by anyone
-on the path, so `RelayConfig::from_urls_with_token` rejects a token together
-with such a URL unless the relay is on this machine: a loopback address
-(`127.0.0.0/8`, `::1`) or `localhost`, which is how a local `iroh-relay --dev`
-and the e2e suites run. A relay reached over a network takes a token only at
-an `https://` or `wss://` URL. Without a token a plain-HTTP relay URL is
-accepted anywhere: the relay connection then carries no secret, and peer
-traffic is end-to-end encrypted either way.
+It is also **never sent without TLS**. iroh dials an `http://` or `ws://` relay
+URL without TLS, where the header would be readable by anyone on the path, so
+`RelayConfig::from_urls_with_token` rejects a token together with such a URL,
+and with any other URL that is not `https://` or `wss://` (a mistyped scheme,
+say): a relay takes a token only at an `https://` or `wss://` URL. Without a token a
+plain-HTTP relay URL is accepted, as for a local `iroh-relay --dev` and the
+e2e suites: the relay connection then carries no secret, and peer traffic is
+end-to-end encrypted either way. The rule holds for every `RelayConfig`: the
+custom relays and their token are private to it (`relay::CustomRelays`), made
+only by its constructors and not changeable afterwards. And the token goes to
+the configured relays only: the failover takes out, and probes for
+restoration, no relay that the configuration does not list.
 
 ## QUIC address discovery on custom relays
 

@@ -9,7 +9,7 @@
 //! - [`relay`]: the default-vs-custom [`relay::RelayConfig`] (which also decides
 //!   whether n0 internet discovery is on; custom relays are deduplicated, and a
 //!   single one runs in reduced-redundancy mode, with no failover), the shared
-//!   relay auth token (never sent unencrypted off this machine), the all-or-none QUIC address discovery setting of the
+//!   relay auth token (sent only to relays reached over TLS), the all-or-none QUIC address discovery setting of the
 //!   custom relays, and the per-relay startup probe.
 //! - [`endpoint`]: the common endpoint builder and the bind-and-come-online
 //!   policy.
