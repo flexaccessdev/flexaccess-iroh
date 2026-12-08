@@ -36,12 +36,12 @@ takes the resulting `iroh::SecretKey` / `flexaccess_keys` values.
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.0.35" }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.1.0" }
 # or, with mDNS local-network discovery (compiled out on iOS): every endpoint
 # looks peers up over it, and only one that publishes its address announces itself:
-flexaccess-iroh = { git = "...", tag = "v0.0.35", features = ["mdns"] }
+flexaccess-iroh = { git = "...", tag = "v0.1.0", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.0.35", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.1.0", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies
@@ -147,7 +147,9 @@ reaching it through `noq`.
 
 Bump the lower bound only when this crate starts using an API introduced in
 that version; bump the upper bound once every consumer has moved past it.
-Either is a release of this crate.
+Raising the lower bound within the range is a patch release of this crate;
+moving to a new `iroh` minor range is a minor release (see
+[Versioning](#versioning)).
 
 ## Design notes and operating guides
 
@@ -198,11 +200,21 @@ flexaccess-iroh = { path = "../flexaccess-iroh" }
 See [ROADMAP.md](ROADMAP.md) for what is under consideration, including
 folding [flexaccess-keys] into this repository as a subcrate.
 
+## Versioning
+
+Versions follow Cargo's semver rules for 0.x. A patch release (0.1.0 to 0.1.1)
+is backward compatible with every earlier release of its minor version: the
+public Rust API keeps compiling, and endpoints on different patch releases of
+one minor version still connect and authenticate with each other. A minor
+release (0.1.x to 0.2.0) may break either, with no compatibility path for what
+it changes. Moving to a new [flexaccess-keys] minor version, which this crate
+re-exports, or to a new `iroh` minor range is a minor release.
+
 ## Releasing
 
-Bump `version` in `Cargo.toml`, merge, and run the **Release** workflow: it
-tags `v<version>` from `Cargo.toml` and publishes a GitHub release. Consumers
-depend on the tag.
+Bump `version` in `Cargo.toml` as [Versioning](#versioning) says, merge, and
+run the **Release** workflow: it tags `v<version>` from `Cargo.toml` and
+publishes a GitHub release. Consumers depend on the tag.
 
 ## License
 
