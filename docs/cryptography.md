@@ -94,10 +94,11 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
 3. The client sends its public key and proof; the server checks that the
    key's SHA-384 is listed in its authorized-keys file as a `mldsa87-sha384:`
    entry (which `flexaccess-keys show-auth-key` prints), and then the proof,
-   before serving anything. Both are one call
-   (`auth::verify_client_session_signature`, which takes the authorized keys):
-   anyone can make a keypair and prove it, so a proof alone admits nobody, and
-   a key that is not listed costs the server one hash and no signature check.
+   before serving anything. The first check is the application's, against
+   wherever it keeps its keys; `auth::verify_client_session_signature` is the
+   second only. Anyone can make a keypair and prove it, so a proof alone
+   admits nobody, and a key that is looked up first and not listed costs the
+   server one hash and no signature check.
 
 Signing the endpoint id instead, as this crate once did and as n0 suggests for
 a post-quantum identity layer in the [iroh#4532] discussion, ties the proof to

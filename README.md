@@ -21,7 +21,7 @@ documentation, instead of being ported by hand into every repo.
 | `relay_failover` | the server-side home-relay failover: after 60 s without a connected home relay, take the wedged relay out of the relay map so the forced net report homes the endpoint on another configured relay, in place; put it back once a probe shows it connectable (likewise for relays left out at startup) |
 | `relay_health` (feature `relay-health`) | the on-demand `/healthz` check of the custom relays that status UIs show: unauthenticated, so it confirms a relay is up rather than that the token is accepted, and made under each relay URL's path prefix, where iroh dials the relay |
 | `crypto` | the TLS crypto provider every connection uses (aws-lc-rs): ML-KEM-1024 required on every connection an endpoint accepts, so on every connection between two endpoints of this crate; classical X25519 on connections it opens when the other side picks it (a relay without ML-KEM, or a peer not built with this crate); AES-256-GCM preferred; HTTPS relays need TLS 1.3 with X25519 or ML-KEM-1024; see [docs/cryptography.md](docs/cryptography.md) |
-| `auth` | the mutual, session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the server proves its key first and the client checks it against a pinned `SHA384:` fingerprint before sending any application data, then the client proves its own, which the server accepts only for a key on its authorized-keys file (one call checks both); each proof signs its connection's TLS exporter output, so it verifies on that connection only and never rests on iroh's Ed25519 endpoint ids; each application passes its own domain-separation context |
+| `auth` | the mutual, session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the server proves its key first and the client checks it against a pinned `SHA384:` fingerprint before sending any application data, then the client proves its own, and whether that key is one the server admits is the application's check, against wherever it keeps its keys; each proof signs its connection's TLS exporter output, so it verifies on that connection only and never rests on iroh's Ed25519 endpoint ids; each application passes its own domain-separation context |
 
 Deliberately **not** in it: ALPNs, handshake wire formats, QUIC transport
 tuning, connection-path status UIs, and anything else product-specific. Those
@@ -36,12 +36,12 @@ takes the resulting `iroh::SecretKey` / `flexaccess_keys` values.
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.0.34" }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.0.35" }
 # or, with mDNS local-network discovery (compiled out on iOS): every endpoint
 # looks peers up over it, and only one that publishes its address announces itself:
-flexaccess-iroh = { git = "...", tag = "v0.0.34", features = ["mdns"] }
+flexaccess-iroh = { git = "...", tag = "v0.0.35", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.0.34", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.0.35", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies

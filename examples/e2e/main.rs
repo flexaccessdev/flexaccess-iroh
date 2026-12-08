@@ -469,12 +469,12 @@ fn authenticate(
     let public: PublicKey = public
         .parse()
         .map_err(|e| format!("invalid public key: {e}"))?;
-    // Looked up here only to say which check failed, and for the comment:
-    // the verifier refuses a key that is not listed by itself.
+    // The lookup is what admits a client, and comes first: a proof alone
+    // only shows that the peer holds the key it presented.
     let Some(comment) = authorized.comment(&public) else {
         return Err(format!("key {} is not authorized", public.fingerprint()));
     };
-    if !verify_client_session_signature(authorized, &public, AUTH_CONTEXT, conn, signature) {
+    if !verify_client_session_signature(&public, AUTH_CONTEXT, conn, signature) {
         return Err(format!("invalid signature for {}", public.fingerprint()));
     }
     Ok(comment.to_string())
