@@ -37,7 +37,7 @@ use flexaccess_iroh::endpoint::{
     CreatedEndpoint, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
 };
 use flexaccess_iroh::flexaccess_keys::{
-    self, AuthorizedKey, AuthorizedKeys, Fingerprint, PrivateKey, PublicKey,
+    self, AuthorizedClient, AuthorizedClients, Fingerprint, PrivateKey, PublicKey,
 };
 use flexaccess_iroh::relay::RelayConfig;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
@@ -189,9 +189,9 @@ impl RelayArgs {
 struct ServerArgs {
     #[command(flatten)]
     relay: RelayArgs,
-    /// Authorized-keys file (flexaccess-keys format).
+    /// Authorized-clients file (flexaccess-keys format).
     #[arg(long)]
-    authorized_keys: PathBuf,
+    authorized_clients: PathBuf,
     /// The server's own key file (flexaccess-keys format), proved to every
     /// client; its fingerprint is logged at startup.
     #[arg(long, env = "E2E_SERVER_KEY_FILE")]
@@ -239,16 +239,16 @@ struct ClientArgs {
 
 #[derive(Args)]
 struct KeygenArgs {
-    /// Comment naming the client in its authorized-keys entry.
+    /// Comment naming the client in its authorized-clients entry.
     comment: String,
     /// Where to write the private key file (created with mode 0600).
     #[arg(long)]
     private_key_file: PathBuf,
-    /// Append the key's authorized-keys entry to this file.
+    /// Append the key's public key ID, with the comment, to this file.
     #[arg(long)]
-    authorized_keys: Option<PathBuf>,
+    authorized_clients: Option<PathBuf>,
     /// Print the key's `SHA384:` server fingerprint instead of its
-    /// `mldsa87-sha384:` authorized-keys entry.
+    /// `mldsa87-sha384:` public key ID.
     #[arg(long)]
     fingerprint: bool,
 }
@@ -293,12 +293,12 @@ async fn run(command: Command) -> Result<ExitCode> {
 // ---------------------------------------------------------------------------
 
 async fn run_server(args: ServerArgs) -> Result<()> {
-    let authorized = flexaccess_keys::load_authorized_keys(&args.authorized_keys)
+    let authorized = flexaccess_keys::load_authorized_clients(&args.authorized_clients)
         .map_err(anyhow::Error::from)?;
     if authorized.is_empty() {
         warn!(
-            "{} holds no keys; every client will be rejected",
-            args.authorized_keys.display()
+            "{} lists no clients; every client will be rejected",
+            args.authorized_clients.display()
         );
     }
     let server_key: ServerKey = flexaccess_keys::load_private_key(&args.server_key_file)
@@ -338,7 +338,10 @@ fn parse_secret(encoded: &str) -> Result<SecretKey> {
     SecretKey::try_from(&bytes[..]).context("--secret must decode to 32 bytes")
 }
 
-async fn accept_loop(endpoint: &Endpoint, auth: &Arc<(ServerKey, AuthorizedKeys)>) -> Result<()> {
+async fn accept_loop(
+    endpoint: &Endpoint,
+    auth: &Arc<(ServerKey, AuthorizedClients)>,
+) -> Result<()> {
     while let Some(incoming) = endpoint.accept().await {
         let auth = Arc::clone(auth);
         tokio::spawn(async move {
@@ -357,7 +360,7 @@ async fn accept_loop(endpoint: &Endpoint, auth: &Arc<(ServerKey, AuthorizedKeys)
 async fn serve(
     incoming: Incoming,
     server_key: &ServerKey,
-    authorized: &AuthorizedKeys,
+    authorized: &AuthorizedClients,
 ) -> Result<()> {
     let conn: Connection = incoming.await.context("accepting connection")?;
     let remote = conn.remote_id();
@@ -406,7 +409,7 @@ async fn exchange_proofs(
     conn: &Connection,
     remote: EndpointId,
     server_key: &ServerKey,
-    authorized: &AuthorizedKeys,
+    authorized: &AuthorizedClients,
 ) -> Result<bool> {
     let proof = server_key.sign_session(AUTH_CONTEXT, conn)?;
     let mut proof_stream = conn.open_uni().await.context("opening proof stream")?;
@@ -454,12 +457,12 @@ async fn exchange_proofs(
 }
 
 /// Check `<public-key> <signature>` against this connection's session
-/// binding and the authorized keys. `Ok` is the key's comment; `Err` says why
+/// binding and the authorized clients. `Ok` is the key's comment; `Err` says why
 /// it was refused, naming the key by its fingerprint.
 fn authenticate(
     line: &str,
     conn: &Connection,
-    authorized: &AuthorizedKeys,
+    authorized: &AuthorizedClients,
 ) -> std::result::Result<String, String> {
     let mut fields = line.split_whitespace();
     let (Some(public), Some(signature), None) = (fields.next(), fields.next(), fields.next())
@@ -786,14 +789,14 @@ async fn authenticate_server(
 
 fn keygen(args: KeygenArgs) -> Result<()> {
     let key = PrivateKey::generate().map_err(anyhow::Error::from)?;
-    // The key file holds no comment; it names the client in its entry, built
-    // first so an invalid comment leaves no key file behind.
-    let entry = AuthorizedKey::new(key.public_key().fingerprint(), &args.comment)
-        .map_err(anyhow::Error::from)?;
+    // The key file holds no comment; it names the client in its
+    // authorized-clients entry, built first so an invalid comment leaves no key file behind.
+    let entry =
+        AuthorizedClient::new(key.public_key().id(), &args.comment).map_err(anyhow::Error::from)?;
     let key_file = key.to_key_file(SystemTime::now());
     flexaccess_keys::write_private_key_file(&args.private_key_file, &key_file, false)
         .map_err(anyhow::Error::from)?;
-    if let Some(path) = &args.authorized_keys {
+    if let Some(path) = &args.authorized_clients {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -805,7 +808,7 @@ fn keygen(args: KeygenArgs) -> Result<()> {
     if args.fingerprint {
         println!("{}", key.public_key().fingerprint());
     } else {
-        println!("{entry}");
+        println!("{}", entry.id());
     }
     Ok(())
 }
