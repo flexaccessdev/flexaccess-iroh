@@ -5,7 +5,7 @@
 //! the shared builder, runs the shared home-relay failover beside its accept
 //! loop, and answers each connection with the mutual auth transcript from
 //! [`flexaccess_iroh::auth`] — its own proof first, then a check of the
-//! client's — followed by an echo of the client's message, then echoes every
+//! client's, which it waits for only so long — followed by an echo of the client's message, then echoes every
 //! further stream the client opens. A `client` builds an ephemeral endpoint the
 //! same way, dials the server through the configured relays, checks the
 //! server's proof against the pinned fingerprint before sending any data,
@@ -78,6 +78,11 @@ const MAX_STATUS_LINE: usize = 4 * 1024;
 /// bytes), a space, a base64url signature (6170 bytes) and a newline are 9640
 /// bytes, so it never eats into the message.
 const MAX_AUTH_LINE: usize = 16 * 1024;
+
+/// How long a server gives a connection, from accepting it, to get through
+/// the proof exchange: its own proof sent, the client's first request read,
+/// and its answer to that written.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a server waits for a client to close after answering it.
 const CLIENT_CLOSE_GRACE: Duration = Duration::from_secs(10);
@@ -356,52 +361,22 @@ async fn serve(
 ) -> Result<()> {
     let conn: Connection = incoming.await.context("accepting connection")?;
     let remote = conn.remote_id();
-    let proof = server_key.sign_session(AUTH_CONTEXT, &conn)?;
-    let mut proof_stream = conn.open_uni().await.context("opening proof stream")?;
-    proof_stream
-        .write_all(format!("{} {proof}\n", server_key.public_str()).as_bytes())
-        .await
-        .context("sending proof")?;
-    proof_stream.finish().context("finishing proof")?;
-    let (mut send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
-    let request = recv
-        .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
-        .await
-        .context("reading request")?;
-    let request = String::from_utf8(request).context("request is not UTF-8")?;
-    let mut lines = request.lines();
-    let auth_line = lines.next().context("request without an auth line")?;
-    let message = lines.next().unwrap_or_default();
-    // The same limit as every later echo: the read above also budgets the
-    // auth line, which must not lend the message its room.
-    if message.len() > MAX_MESSAGE {
-        bail!("message of {} bytes exceeds {MAX_MESSAGE}", message.len());
+    // One deadline for the whole proof exchange, from here to the answer to
+    // the client's proof: until then the peer is unknown, and every step
+    // waits on it, the server's own writes included (a peer that grants no
+    // stream or flow-control credit holds those up too).
+    let authenticated = tokio::time::timeout(
+        AUTH_TIMEOUT,
+        exchange_proofs(&conn, remote, server_key, authorized),
+    )
+    .await
+    .context("the proof exchange did not finish in time")??;
+    if !authenticated {
+        // The client closes once it has read the response; give it a moment
+        // so the response is not lost to an early close from this side.
+        let _ = tokio::time::timeout(CLIENT_CLOSE_GRACE, conn.closed()).await;
+        return Ok(());
     }
-
-    let comment = match authenticate(auth_line, &conn, authorized) {
-        Ok(comment) => comment,
-        Err(reason) => {
-            // The client learns only that its proof failed, never which check.
-            warn!("Rejected client {remote}: {reason}");
-            send.write_all(b"REJECTED Invalid authentication proof\n")
-                .await
-                .context("writing response")?;
-            send.finish().context("finishing response")?;
-            // The client closes once it has read the response; give it a
-            // moment so the response is not lost to an early close from
-            // this side.
-            let _ = tokio::time::timeout(CLIENT_CLOSE_GRACE, conn.closed()).await;
-            return Ok(());
-        }
-    };
-    info!("Client {remote} authenticated successfully as {comment}");
-    // A comment can be any length; the client budgets MAX_STATUS_LINE for the
-    // status line and the two newlines, so cut what does not fit.
-    let comment = truncated(&comment, MAX_STATUS_LINE - "OK \n\n".len());
-    send.write_all(format!("OK {comment}\n{message}\n").as_bytes())
-        .await
-        .context("writing response")?;
-    send.finish().context("finishing response")?;
 
     // Further echoes until the client closes; a one-shot client closes right
     // after reading its response, a holding client keeps opening streams.
@@ -424,6 +399,60 @@ async fn serve(
     }
 }
 
+/// The proof exchange on a freshly accepted connection: send the server's
+/// proof, read the client's first request, check its proof, and answer with
+/// the echo of its message or a rejection. Whether the client authenticated.
+async fn exchange_proofs(
+    conn: &Connection,
+    remote: EndpointId,
+    server_key: &ServerKey,
+    authorized: &AuthorizedKeys,
+) -> Result<bool> {
+    let proof = server_key.sign_session(AUTH_CONTEXT, conn)?;
+    let mut proof_stream = conn.open_uni().await.context("opening proof stream")?;
+    proof_stream
+        .write_all(format!("{} {proof}\n", server_key.public_str()).as_bytes())
+        .await
+        .context("sending proof")?;
+    proof_stream.finish().context("finishing proof")?;
+    let (mut send, mut recv) = conn.accept_bi().await.context("accepting stream")?;
+    let request = recv
+        .read_to_end(MAX_AUTH_LINE + MAX_MESSAGE)
+        .await
+        .context("reading request")?;
+    let request = String::from_utf8(request).context("request is not UTF-8")?;
+    let mut lines = request.lines();
+    let auth_line = lines.next().context("request without an auth line")?;
+    let message = lines.next().unwrap_or_default();
+    // The same limit as every later echo: the read above also budgets the
+    // auth line, which must not lend the message its room.
+    if message.len() > MAX_MESSAGE {
+        bail!("message of {} bytes exceeds {MAX_MESSAGE}", message.len());
+    }
+
+    let comment = match authenticate(auth_line, conn, authorized) {
+        Ok(comment) => comment,
+        Err(reason) => {
+            // The client learns only that its proof failed, never which check.
+            warn!("Rejected client {remote}: {reason}");
+            send.write_all(b"REJECTED Invalid authentication proof\n")
+                .await
+                .context("writing response")?;
+            send.finish().context("finishing response")?;
+            return Ok(false);
+        }
+    };
+    info!("Client {remote} authenticated successfully as {comment}");
+    // A comment can be any length; the client budgets MAX_STATUS_LINE for the
+    // status line and the two newlines, so cut what does not fit.
+    let comment = truncated(&comment, MAX_STATUS_LINE - "OK \n\n".len());
+    send.write_all(format!("OK {comment}\n{message}\n").as_bytes())
+        .await
+        .context("writing response")?;
+    send.finish().context("finishing response")?;
+    Ok(true)
+}
+
 /// Check `<public-key> <signature>` against this connection's session
 /// binding and the authorized keys. `Ok` is the key's comment; `Err` says why
 /// it was refused, naming the key by its fingerprint.
@@ -440,13 +469,15 @@ fn authenticate(
     let public: PublicKey = public
         .parse()
         .map_err(|e| format!("invalid public key: {e}"))?;
-    if !verify_client_session_signature(&public, AUTH_CONTEXT, conn, signature) {
+    // Looked up here only to say which check failed, and for the comment:
+    // the verifier refuses a key that is not listed by itself.
+    let Some(comment) = authorized.comment(&public) else {
+        return Err(format!("key {} is not authorized", public.fingerprint()));
+    };
+    if !verify_client_session_signature(authorized, &public, AUTH_CONTEXT, conn, signature) {
         return Err(format!("invalid signature for {}", public.fingerprint()));
     }
-    match authorized.comment(&public) {
-        Some(comment) => Ok(comment.to_string()),
-        None => Err(format!("key {} is not authorized", public.fingerprint())),
-    }
+    Ok(comment.to_string())
 }
 
 // ---------------------------------------------------------------------------

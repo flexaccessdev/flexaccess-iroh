@@ -18,7 +18,8 @@ follows the relay mode: on for the default relays, off for custom relays.
 
 Whether an endpoint publishes at all is the program's call
 (`EndpointOptions::publish_address`): a server with a persistent identity does,
-a client that only dials out never advertises its ephemeral id.
+a client that only dials out never advertises its ephemeral id. The same
+setting decides whether the endpoint announces itself over [mDNS](#mdns).
 
 mDNS is deliberately left out of that table: unlike the n0 lookup stack it does
 **not** follow the relay mode, and it is the one piece of address lookup the
@@ -105,6 +106,17 @@ the rest of the lookup stack it is not uniform across the three programs:
 So the only place mDNS is switched off *by mode* is tunnel-rs's relay-only mode
 (see below); everywhere else it is a fixed per-program property.
 
+Where it is on, every endpoint **looks peers up** over mDNS, but only one built
+with `EndpointOptions::publish_address` **announces itself**: a server does, a
+client that only dials out does not. An mDNS announcement is unauthenticated
+and goes to everyone on the local network, and it carries the endpoint id, its
+direct addresses and its home relay URL, so a client that announced itself
+would tell every network it joins that it is there and which relay it uses.
+Nothing is lost by its silence: the server never dials the client. What a
+dialer finds over mDNS is an address and nothing more; the connection to it is
+the same authenticated session as any other (see
+[cryptography.md](cryptography.md)).
+
 ## Optional shared relay token
 
 A private relay deployment can require a shared bearer token (iroh-relay's
@@ -119,6 +131,19 @@ rejects a token supplied without relay URLs, so the default n0 relays never
 receive one and the feature is inert in default mode. Blank/whitespace-only
 tokens normalize to "no token" rather than erroring. Server and clients sharing a
 private relay must configure the same token.
+
+It is also **never sent without TLS**. iroh dials an `http://` or `ws://` relay
+URL without TLS, where the header would be readable by anyone on the path, so
+`RelayConfig::from_urls_with_token` rejects a token together with such a URL,
+and with any other URL that is not `https://` or `wss://` (a mistyped scheme,
+say): a relay takes a token only at an `https://` or `wss://` URL. Without a token a
+plain-HTTP relay URL is accepted, as for a local `iroh-relay --dev` and the
+e2e suites: the relay connection then carries no secret, and peer traffic is
+end-to-end encrypted either way. The rule holds for every `RelayConfig`: the
+custom relays and their token are private to it (`relay::CustomRelays`), made
+only by its constructors and not changeable afterwards. And the token goes to
+the configured relays only: the failover takes out, and probes for
+restoration, no relay that the configuration does not list.
 
 ## QUIC address discovery on custom relays
 

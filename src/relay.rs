@@ -96,19 +96,32 @@ pub enum RelayConfig {
     /// preferred relay. Only exact duplicates are dropped (first occurrence
     /// wins).
     ///
-    /// `auth_token`, when set, is sent to every custom relay as an
+    /// The auth token, when set, is sent to every custom relay as an
     /// `Authorization: Bearer <token>` header on the WebSocket upgrade (see
     /// [`Self::relay_mode`]). It is only ever carried by custom relays — the
-    /// default relays never receive a token (see [`Self::from_urls_with_token`]).
+    /// default relays never receive a token — and only over TLS (see
+    /// [`Self::from_urls_with_token`]).
     ///
-    /// `quic_addr_discovery` says whether the relays serve QUIC address
-    /// discovery, for all of them at once (see
-    /// [`Self::with_quic_addr_discovery`]). On by default, as iroh has it.
-    Custom {
-        urls: Vec<RelayUrl>,
-        auth_token: Option<String>,
-        quic_addr_discovery: bool,
-    },
+    /// The QUIC address discovery setting says whether the relays serve it,
+    /// for all of them at once (see [`Self::with_quic_addr_discovery`]). On
+    /// by default, as iroh has it.
+    ///
+    /// A [`CustomRelays`] is made only by this type's constructors and
+    /// cannot be changed afterwards, so every one there is has passed their
+    /// checks; read it through [`Self::custom_urls`],
+    /// [`Self::relay_auth_token`] and [`Self::quic_addr_discovery`].
+    Custom(CustomRelays),
+}
+
+/// The custom relay set of a [`RelayConfig::Custom`]. Its fields are private
+/// to this module: only [`RelayConfig`]'s constructors make one, so the
+/// relays are never empty, and a token is only ever paired with `https://`
+/// or `wss://` relay URLs, which iroh dials over TLS.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CustomRelays {
+    urls: Vec<RelayUrl>,
+    auth_token: Option<String>,
+    quic_addr_discovery: bool,
 }
 
 /// Manual `Debug` so the relay auth token is never written to logs or error
@@ -118,17 +131,21 @@ impl fmt::Debug for RelayConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Default => f.write_str("Default"),
-            Self::Custom {
-                urls,
-                auth_token,
-                quic_addr_discovery,
-            } => f
-                .debug_struct("Custom")
-                .field("urls", urls)
-                .field("auth_token", &auth_token.as_ref().map(|_| RedactedToken))
-                .field("quic_addr_discovery", quic_addr_discovery)
-                .finish(),
+            Self::Custom(custom) => custom.fmt(f),
         }
+    }
+}
+
+impl fmt::Debug for CustomRelays {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Custom")
+            .field("urls", &self.urls)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| RedactedToken),
+            )
+            .field("quic_addr_discovery", &self.quic_addr_discovery)
+            .finish()
     }
 }
 
@@ -162,6 +179,15 @@ impl RelayConfig {
     /// **strictly gated to custom relays**: a non-empty token with no custom
     /// relay URLs is a hard error, since the default iroh relays never take a
     /// token. This surfaces the misconfiguration before the endpoint starts.
+    ///
+    /// So is a token with a relay URL that is not `https://` or `wss://`.
+    /// iroh dials `http://` and `ws://` without TLS, and the token rides the
+    /// WebSocket upgrade as a header, so there anyone on the path would read
+    /// it; any other scheme (a typo, say) is not a relay URL scheme at all,
+    /// and is refused here rather than left to connection setup. Without a
+    /// token, a plain-HTTP relay URL is accepted: the relay connection then
+    /// carries no secret, and peer traffic is encrypted end to end either
+    /// way.
     pub fn from_urls_with_token(urls: &[String], auth_token: Option<String>) -> Result<Self> {
         let auth_token = auth_token.and_then(|token| {
             let token = token.trim();
@@ -184,11 +210,20 @@ impl RelayConfig {
                 parsed.push(url);
             }
         }
-        Ok(Self::Custom {
+        if auth_token.is_some()
+            && let Some(url) = parsed.iter().find(|url| !takes_a_token(url))
+        {
+            anyhow::bail!(
+                "relay_auth_token requires https:// or wss:// relay URLs, and {url} is neither: \
+                 the token is sent only over TLS (a relay reached over http:// or ws:// would \
+                 get it in the clear)"
+            );
+        }
+        Ok(Self::Custom(CustomRelays {
             urls: parsed,
             auth_token,
             quic_addr_discovery: true,
-        })
+        }))
     }
 
     /// The relay configuration from an application's settings as it has
@@ -239,13 +274,10 @@ impl RelayConfig {
                 "the QUIC address discovery setting requires custom relay_urls; the default iroh \
                  relays keep iroh's own"
             ),
-            Self::Custom {
-                urls, auth_token, ..
-            } => Ok(Self::Custom {
-                urls,
-                auth_token,
+            Self::Custom(custom) => Ok(Self::Custom(CustomRelays {
                 quic_addr_discovery: enabled,
-            }),
+                ..custom
+            })),
         }
     }
 
@@ -255,10 +287,7 @@ impl RelayConfig {
     pub fn quic_addr_discovery(&self) -> Option<bool> {
         match self {
             Self::Default => None,
-            Self::Custom {
-                quic_addr_discovery,
-                ..
-            } => Some(*quic_addr_discovery),
+            Self::Custom(custom) => Some(custom.quic_addr_discovery),
         }
     }
 
@@ -266,7 +295,7 @@ impl RelayConfig {
     pub fn custom_urls(&self) -> &[RelayUrl] {
         match self {
             Self::Default => &[],
-            Self::Custom { urls, .. } => urls,
+            Self::Custom(custom) => &custom.urls,
         }
     }
 
@@ -274,12 +303,12 @@ impl RelayConfig {
     pub fn relay_auth_token(&self) -> Option<&str> {
         match self {
             Self::Default => None,
-            Self::Custom { auth_token, .. } => auth_token.as_deref(),
+            Self::Custom(custom) => custom.auth_token.as_deref(),
         }
     }
 
     pub fn is_custom(&self) -> bool {
-        matches!(self, Self::Custom { .. })
+        matches!(self, Self::Custom(_))
     }
 
     /// Whether this is a single custom relay: reduced-redundancy mode, with no
@@ -297,14 +326,17 @@ impl RelayConfig {
     pub fn relay_mode(&self) -> RelayMode {
         match self {
             Self::Default => RelayMode::Default,
-            Self::Custom {
-                urls,
-                auth_token,
-                quic_addr_discovery,
-                ..
-            } => RelayMode::Custom(
-                urls.iter()
-                    .map(|url| relay_entry(url, auth_token.as_deref(), *quic_addr_discovery))
+            Self::Custom(custom) => RelayMode::Custom(
+                custom
+                    .urls
+                    .iter()
+                    .map(|url| {
+                        relay_entry(
+                            url,
+                            custom.auth_token.as_deref(),
+                            custom.quic_addr_discovery,
+                        )
+                    })
                     .collect(),
             ),
         }
@@ -333,6 +365,13 @@ impl RelayConfig {
             info!("QUIC address discovery is off for the custom relays (configured)");
         }
     }
+}
+
+/// Whether `url` may carry the relay auth token: only the two relay URL
+/// schemes that mean TLS. An allowlist, so that any other scheme is refused
+/// whatever iroh would make of it.
+fn takes_a_token(url: &RelayUrl) -> bool {
+    matches!(url.scheme(), "https" | "wss")
 }
 
 /// The relay-map entry for one custom relay: `auth_token` (when set) on it,
@@ -1033,6 +1072,57 @@ mod tests {
         let cfg = RelayConfig::from_urls_with_token(&two(), Some("  ".to_string())).unwrap();
         assert!(cfg.is_custom());
         assert_eq!(cfg.relay_auth_token(), None);
+    }
+
+    /// A token never goes out unencrypted: with one, every relay URL must be
+    /// `https://` or `wss://`, wherever the relay is. A plain-HTTP one is
+    /// refused, and so is any other scheme.
+    #[test]
+    fn a_token_requires_https_or_wss_relay_urls() {
+        let with_token = |urls: &[&str]| {
+            let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
+            RelayConfig::from_urls_with_token(&urls, Some("secret".to_string()))
+        };
+        for plaintext in [
+            "http://relay.example.com",
+            "ws://relay.example.com:3340/prefix/",
+            "http://192.0.2.7:3340",
+            "http://127.0.0.1:3340",
+            "http://localhost:3340",
+            // A typo is not an encrypted URL either.
+            "htps://relay.example.com",
+        ] {
+            let err = with_token(&[plaintext]).expect_err(plaintext);
+            let err = err.to_string();
+            assert!(
+                err.contains("relay_auth_token requires https:// or wss:// relay URLs"),
+                "unexpected error for {plaintext}: {err}"
+            );
+            assert!(!err.contains("secret"), "token leaked in the error: {err}");
+            // One such relay among encrypted ones is refused all the same,
+            // and named.
+            let err = with_token(&[RELAY, plaintext]).expect_err(plaintext);
+            let named: RelayUrl = plaintext.parse().unwrap();
+            assert!(
+                err.to_string().contains(named.as_str()),
+                "unexpected error for {plaintext}: {err}"
+            );
+        }
+        for encrypted in ["https://relay.example.com", "wss://relay.example.com"] {
+            let cfg = with_token(&[encrypted]).expect(encrypted);
+            assert_eq!(cfg.relay_auth_token(), Some("secret"));
+        }
+        // No token, nothing to protect: plain HTTP is accepted, and a blank
+        // token is no token.
+        let plaintext = ["http://relay.example.com".to_string()];
+        RelayConfig::from_urls(&plaintext).expect("no token");
+        let blank = RelayConfig::from_urls_with_token(&plaintext, Some("  ".to_string()))
+            .expect("a blank token is no token");
+        assert_eq!(blank.relay_auth_token(), None);
+        assert!(
+            RelayConfig::from_settings(&plaintext, Some("secret".to_string()), None).is_err(),
+            "the settings constructor has the same rule"
+        );
     }
 
     #[test]

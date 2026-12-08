@@ -9,7 +9,7 @@
 //! - [`relay`]: the default-vs-custom [`relay::RelayConfig`] (which also decides
 //!   whether n0 internet discovery is on; custom relays are deduplicated, and a
 //!   single one runs in reduced-redundancy mode, with no failover), the shared
-//!   relay auth token, the all-or-none QUIC address discovery setting of the
+//!   relay auth token (sent only to relays reached over TLS), the all-or-none QUIC address discovery setting of the
 //!   custom relays, and the per-relay startup probe.
 //! - [`endpoint`]: the common endpoint builder and the bind-and-come-online
 //!   policy.
@@ -23,7 +23,8 @@
 //!   required on every connection an endpoint accepts, AES-256-GCM preferred.
 //! - [`auth`]: the mutual, session-bound ML-DSA-87 authentication transcript
 //!   over the shared [`flexaccess_keys`] format — the server proves its key to
-//!   a client that pinned its fingerprint, then the client proves its own; each
+//!   a client that pinned its fingerprint, then the client proves its own,
+//!   accepted only for a key on the server's authorized-keys file; each
 //!   application supplies its own domain-separation context.
 //!
 //! Everything product-specific — ALPNs, handshake wire formats, QUIC transport

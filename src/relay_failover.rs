@@ -98,17 +98,9 @@ pub async fn fail_over_home_relay(
     relay_config: &RelayConfig,
     relays: &RelayProbes,
 ) {
-    let RelayConfig::Custom {
-        urls,
-        auth_token,
-        quic_addr_discovery,
-        ..
-    } = relay_config
-    else {
-        std::future::pending().await
-    };
+    // Empty only with the default relays: a custom relay set never is.
+    let urls = relay_config.custom_urls();
     if urls.is_empty() {
-        log::error!("Custom relay set is empty; home-relay failover has nothing to work with");
         std::future::pending().await
     }
     let out: Vec<RelayUrl> = relays
@@ -140,9 +132,9 @@ pub async fn fail_over_home_relay(
     }
     let mut endpoint_relays = EndpointRelays {
         endpoint,
-        urls: urls.clone(),
-        auth_token: auth_token.clone(),
-        quic_addr_discovery: *quic_addr_discovery,
+        urls: urls.to_vec(),
+        auth_token: relay_config.relay_auth_token().map(str::to_string),
+        quic_addr_discovery: relay_config.quic_addr_discovery() != Some(false),
     };
     run_failover(
         endpoint.home_relay_status(),
@@ -255,19 +247,17 @@ impl FailoverRelays for EndpointRelays<'_> {
     }
 
     async fn restore(&mut self, url: &RelayUrl) -> bool {
+        // Before the probe, which carries the shared token.
+        if !self.urls.contains(url) {
+            log::error!("{url} is not a configured relay; not probing it or putting it back");
+            return false;
+        }
         // The failover lives on the process's runtime, where a slow close of
         // the probe endpoint finishes by itself: nothing waits for it.
         let closes = PendingCloses::new();
         let probe = probe_relay(url, self.auth_token.as_deref(), &closes);
         match probe.await {
             Ok(()) => {
-                if !self.urls.contains(url) {
-                    log::error!(
-                        "{url} is connectable but not a configured relay; cannot put it back in \
-                         the relay map"
-                    );
-                    return false;
-                }
                 self.insert(url).await;
                 true
             }
@@ -380,7 +370,16 @@ async fn fail_over<R: FailoverRelays>(
     removed: &[RelayUrl],
 ) -> Option<RelayUrl> {
     let in_map = in_map(relays.configured(), removed);
-    let home = home.filter(|home| !removed.contains(home));
+    // Only a configured relay is this failover's to take out and probe: the
+    // restore probe carries the shared token, which goes to no other. A home
+    // relay the application put into the live map itself is left to it.
+    let home = home.filter(|home| {
+        let configured = relays.configured().contains(home);
+        if !configured {
+            log::warn!("Home relay {home} is not a configured relay; leaving it in the relay map");
+        }
+        configured && !removed.contains(home)
+    });
     match home {
         // Never remove the last relay left in the map.
         Some(home) if in_map.len() > 1 => {
@@ -902,6 +901,25 @@ mod tests {
                     at: 270 * SEC,
                 },
             ]
+        );
+    }
+
+    /// A wedged home relay that is not a configured one (the application
+    /// put it into the live map) is never taken out, and so never probed
+    /// with the shared token: the endpoint is only nudged.
+    #[tokio::test(start_paused = true)]
+    async fn a_home_relay_that_is_not_configured_is_left_alone() {
+        let status = Watchable::new(Status::DownOnC);
+        let mut relays = FakeRelays::new(&status, Some(Status::UpOnB));
+        relays.configured = vec![relay_a(), relay_b()];
+        run_for(&status, &mut relays, RELAY_OUTAGE_FAILOVER * 3).await;
+        assert_eq!(
+            relays.actions(),
+            vec![Action::Nudge {
+                url: relay_a(),
+                at: RELAY_OUTAGE_FAILOVER,
+            }],
+            "nothing was removed, so nothing is probed for restoration"
         );
     }
 
