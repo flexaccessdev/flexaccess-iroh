@@ -87,7 +87,7 @@ fi
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
-keygen "e2e client" "$WORK/client.key" "$WORK/authorized_keys"
+keygen "e2e client" "$WORK/client.key" "$WORK/authorized_clients"
 
 # start_server <name> <relay args...>: start a server (QAD on) and set
 # SERVER_PID, SERVER_LOG and SERVER_ID.
@@ -95,7 +95,7 @@ start_server() {
     local name="$1"; shift
     SERVER_LOG="$WORK/server_$name.log"
     log "Starting the $name server..."
-    start_bg "$SERVER_LOG" "$BIN" server --authorized-keys "$WORK/authorized_keys" "$@"
+    start_bg "$SERVER_LOG" "$BIN" server --authorized-clients "$WORK/authorized_clients" "$@"
     SERVER_PID="$BG_PID"
     wait_for_log_or_death "$SERVER_PID" "$SERVER_LOG" "Waiting for clients to connect" "$READY_TIMEOUT" || {
         dump_log "$SERVER_LOG"

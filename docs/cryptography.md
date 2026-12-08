@@ -18,7 +18,7 @@ below are the CNSA 2.0 ones that advisory names.
 | QUIC Initial packets | AES-128-GCM under keys derived from public values (RFC 9001); protects no secret | QUIC | n/a |
 | Server authentication: the proof | ML-DSA-87 signature of the TLS session's exported keying material, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
 | Server authentication: the pin that selects the trusted key | SHA-384 fingerprint of the server's public key | [flexaccess-keys] | yes |
-| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key whose SHA-384 is on the server's authorized-keys file, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
+| Client authentication | ML-DSA-87 signature of the TLS session's exported keying material, under a key whose public key ID (its SHA-384) is in the server's authorized-clients file, accepted only on an ML-KEM-1024 session | [`auth`](../src/auth.rs), [flexaccess-keys] | yes |
 | Endpoint identity (`EndpointId`), the TLS handshake signature | Ed25519: routing only, no authentication rests on it | iroh | **no** |
 | Key exchange of a connection an endpoint **dials** to a peer not built with this crate | X25519, if that peer picks it; [`auth`](../src/auth.rs) refuses any proof on such a session, so a client sends no application data over it | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
 | Key exchange of the TLS to a relay, DNS-over-HTTPS and pkarr servers | X25519, when the server offers nothing better | [`crypto::crypto_provider`](../src/crypto.rs) | **no** |
@@ -92,10 +92,10 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
    presents before any proof can be checked, so a long-lived client endpoint
    id lets it link that client's connections.
 3. The client sends its public key and proof; the server checks that the
-   key's SHA-384 is listed in its authorized-keys file as a `mldsa87-sha384:`
-   entry (which `flexaccess-keys show-auth-key` prints), and then the proof,
-   before serving anything. The first check is the application's, against
-   wherever it keeps its keys; `auth::verify_client_session_signature` is the
+   key's `mldsa87-sha384:` public key ID, its SHA-384 (which
+   `flexaccess-keys show-auth-key` prints), is listed in its
+   authorized-clients file, and then the proof, before serving anything. The
+   first check is the application's, against wherever it keeps its clients; `auth::verify_client_session_signature` is the
    second only. Anyone can make a keypair and prove it, so a proof alone
    admits nobody, and a key that is looked up first and not listed costs the
    server one hash and no signature check.
@@ -148,10 +148,10 @@ flow-control credit that the peer grants. The e2e harness's server gives a
 connection 30 s for all of it.
 
 Keys are ML-DSA-87 only ([flexaccess-keys]); an `ed25519-` token is not a key.
-The pin and the authorized-keys entries are SHA-384, a CNSA 2.0 hash: forging
-a key that matches either is a second preimage of SHA-384. A `SHA256:`
-fingerprint is not a pin, and an entry's `mldsa87-sha384:` prefix differs from
-a pin's `SHA384:` so that neither is accepted in place of the other.
+The pin and the public key IDs are SHA-384, a CNSA 2.0 hash: forging a key
+that matches either is a second preimage of SHA-384. A `SHA256:` fingerprint
+is not a pin, and a public key ID's `mldsa87-sha384:` prefix differs from a
+pin's `SHA384:` so that neither is accepted in place of the other.
 
 ## Not yet upgradable (advisory step 6)
 

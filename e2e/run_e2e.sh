@@ -8,7 +8,7 @@
 #   0. a client pinning another server key refuses the server: it exits with
 #      the server-unverified status (4) and sends the server nothing, not even
 #      its own proof (QUIC counts zero stream frames sent)
-#   1. a client whose key is not in the server's authorized keys is refused:
+#   1. a client whose key is not among the server's authorized clients is refused:
 #      it exits with the auth status (3), sees the explicit rejection, never
 #      authenticates, and the server logs why, naming the key by fingerprint
 #   2. an authorized client connects, checks the server's proof against the
@@ -117,7 +117,7 @@ fi
 # ---------------------------------------------------------------------------
 # Keys and identity
 # ---------------------------------------------------------------------------
-keygen "e2e client" "$WORK/client.key" "$WORK/authorized_keys"
+keygen "e2e client" "$WORK/client.key" "$WORK/authorized_clients"
 keygen "unlisted e2e client" "$WORK/unlisted.key"
 SECRET="$(new_server_secret)"
 
@@ -127,7 +127,7 @@ SECRET="$(new_server_secret)"
 SERVER_LOG="$WORK/server.log"
 log "Starting the server..."
 E2E_SERVER_SECRET="$SECRET" start_bg "$SERVER_LOG" \
-    "$BIN" server --authorized-keys "$WORK/authorized_keys" ${RELAY_ARGS[@]+"${RELAY_ARGS[@]}"}
+    "$BIN" server --authorized-clients "$WORK/authorized_clients" ${RELAY_ARGS[@]+"${RELAY_ARGS[@]}"}
 SERVER_PID="$BG_PID"
 unset SECRET
 wait_for_log_or_death "$SERVER_PID" "$SERVER_LOG" "Waiting for clients to connect" "$READY_TIMEOUT" || {
@@ -187,7 +187,7 @@ record server-pin "$ok"
 # ---------------------------------------------------------------------------
 # 1. An unlisted key is rejected
 # ---------------------------------------------------------------------------
-log "[unlisted-key] a key missing from authorized_keys is rejected"
+log "[unlisted-key] a key missing from authorized_clients is rejected"
 rc=0
 run_client "$WORK/client_unlisted.log" "$WORK/unlisted.key" "should-not-echo" || rc=$?
 ok=0

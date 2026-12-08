@@ -107,7 +107,7 @@ define_relay 1 "$RELAY1_PORT"
 define_relay 2 "$RELAY2_PORT"
 
 SECRET="$(new_server_secret)"
-keygen "failover e2e client" "$WORK/client.key" "$WORK/authorized_keys"
+keygen "failover e2e client" "$WORK/client.key" "$WORK/authorized_clients"
 
 # ---------------------------------------------------------------------------
 # Fake relay and delay proxy (phase C)
@@ -181,7 +181,7 @@ start_server() {
     mapfile -d '' -t args < <(relay_args "$@")
     [[ "$SERVER_RELAY_ONLY" -eq 1 ]] && args+=(--relay-only)
     E2E_SERVER_SECRET="$SECRET" start_bg "$SERVER_LOG" \
-        "$BIN" server --authorized-keys "$WORK/authorized_keys" "${args[@]}"
+        "$BIN" server --authorized-clients "$WORK/authorized_clients" "${args[@]}"
     SERVER_PID="$BG_PID"
 }
 

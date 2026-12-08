@@ -380,7 +380,7 @@ same:
 # tunnel-rs
 tunnel-rs server --relay-url https://relay.example.com \
   --secret-file ./server.key --allowed-tcp 127.0.0.0/8 \
-  --authorized-keys-file ./authorized_keys
+  --authorized-clients-file ./authorized_clients
 
 tunnel-rs client --relay-url https://relay.example.com \
   --server-node-id <ID> --source tcp://127.0.0.1:22 \

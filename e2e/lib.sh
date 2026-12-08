@@ -190,12 +190,12 @@ export E2E_SERVER_KEY_FILE="$WORK/server.key"
 E2E_SERVER_FINGERPRINT="$(cat "$WORK/server.fingerprint")"
 export E2E_SERVER_FINGERPRINT
 
-# Write a client key named $1 to $2 and append its entry to $3 (optional).
+# Write a client key named $1 to $2 and append its public key ID to $3 (optional).
 keygen() {
-    local comment="$1" private_key_file="$2" authorized_keys="${3:-}"
-    if [[ -n "$authorized_keys" ]]; then
+    local comment="$1" private_key_file="$2" authorized_clients="${3:-}"
+    if [[ -n "$authorized_clients" ]]; then
         "$BIN" keygen "$comment" --private-key-file "$private_key_file" \
-            --authorized-keys "$authorized_keys" >/dev/null
+            --authorized-clients "$authorized_clients" >/dev/null
     else
         "$BIN" keygen "$comment" --private-key-file "$private_key_file" >/dev/null
     fi

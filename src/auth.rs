@@ -4,11 +4,11 @@
 //! Key management lives in
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys): the
 //! `mldsa87-sec:` / `mldsa87-pub:` token format, the public key's SHA-384 as a
-//! `mldsa87-sha384:` authorized-keys entry or a `SHA384:` server fingerprint,
-//! key files, authorized-keys parsing, and the `generate-auth-key` /
+//! `mldsa87-sha384:` public key ID or a `SHA384:` server fingerprint, key
+//! files, authorized-clients parsing, and the `generate-auth-key` /
 //! `show-auth-key` CLI. Reading key files is the application's job (with
 //! `flexaccess_keys::load_private_key` and
-//! `flexaccess_keys::load_authorized_keys`); this module owns only the
+//! `flexaccess_keys::load_authorized_clients`); this module owns only the
 //! transcript every FlexAccess program uses to prove a keypair over an iroh
 //! connection, in each direction, and the application supplies its
 //! domain-separation context.
@@ -87,7 +87,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use flexaccess_keys::{Fingerprint, PrivateKey, PublicKey};
 use iroh::endpoint::Connection;
 
-pub use flexaccess_keys::AuthorizedKeys;
+pub use flexaccess_keys::AuthorizedClients;
 
 /// The TLS exporter label of the client's proof.
 pub const CLIENT_EXPORTER_LABEL: &[u8] = b"EXPORTER-flexaccess-auth-client";
@@ -277,8 +277,8 @@ fn auth_message(context: &[u8], binding: &[u8; SESSION_BINDING_LENGTH]) -> Vec<u
 /// `conn` is ML-KEM-1024. Malformed input is simply `false`.
 ///
 /// Whether `public` is a key the server admits is the caller's check, against
-/// wherever it keeps its keys (an [`AuthorizedKeys`] file, a single entry, a
-/// database), and it is the check that admits a client: anyone can make a
+/// wherever it keeps its clients (an [`AuthorizedClients`] file, a single
+/// public key ID, a database), and it is the check that admits a client: anyone can make a
 /// keypair and prove it, so this alone admits nobody. Made first, it also
 /// spares the server a signature check for a key it does not know.
 pub fn verify_client_session_signature(

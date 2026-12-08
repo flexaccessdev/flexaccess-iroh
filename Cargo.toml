@@ -21,9 +21,9 @@ relay-health = ["dep:reqwest", "dep:serde", "dep:webpki-roots"]
 anyhow = "1"
 base64 = "0.22"
 # Shared FlexAccess auth key format (ML-DSA-87 `mldsa87-sec:` / `mldsa87-pub:`
-# tokens, `mldsa87-sha384:` authorized-keys entries and `SHA384:` server
-# fingerprints, key files, authorized-keys parsing). Re-exported as `flexaccess_keys`
-# so consumers see exactly the version this crate signs and verifies with.
+# tokens, `mldsa87-sha384:` public key IDs and `SHA384:` server fingerprints,
+# key files, authorized-clients parsing). Re-exported as `flexaccess_keys` so
+# consumers see exactly the version this crate signs and verifies with.
 flexaccess-keys = { git = "https://github.com/flexaccessdev/flexaccess-keys", tag = "v0.1.0", default-features = false }
 futures = "0.3"
 # A range, deliberately: every consumer resolves one `iroh` 1.6.x for its own
