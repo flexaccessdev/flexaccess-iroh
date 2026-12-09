@@ -46,3 +46,15 @@ pub mod relay_failover;
 pub mod relay_health;
 
 pub use flexaccess_keys;
+
+/// An error and its sources on one line, each after a `: `, for an error
+/// type of this crate whose `Display` is the whole message.
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    message
+}

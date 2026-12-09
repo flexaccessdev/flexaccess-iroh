@@ -4,8 +4,7 @@
 //! The design is documented in this repository's
 //! `docs/relays-and-address-lookup.md`; this module is its implementation.
 
-use crate::endpoint::{CloseIfCancelled, PendingCloses};
-use anyhow::{Context, Result};
+use crate::endpoint::{CloseIfCancelled, EndpointError, PendingCloses};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use iroh::endpoint::{RelayStatus, presets};
@@ -158,11 +157,58 @@ impl fmt::Debug for RedactedToken {
     }
 }
 
+/// Why relay settings make no [`RelayConfig`].
+///
+/// `Display` gives the whole message, and
+/// [`source`](std::error::Error::source) is always `None`.
+/// `#[non_exhaustive]`: a later release may add a variant.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RelayConfigError {
+    /// A relay auth token with no custom relay URLs: the default iroh relays
+    /// take none.
+    TokenWithoutCustomRelays,
+    /// `url` is not a relay URL; `reason` is the URL parser's.
+    #[non_exhaustive]
+    InvalidUrl { url: String, reason: String },
+    /// A relay auth token with the relay `url`, which is neither `https://`
+    /// nor `wss://`: the token is sent only over TLS.
+    #[non_exhaustive]
+    TokenWithoutTls { url: RelayUrl },
+    /// The QUIC address discovery setting with no custom relay URLs: the
+    /// default iroh relays keep iroh's own.
+    QuicAddrDiscoveryWithoutCustomRelays,
+}
+
+impl fmt::Display for RelayConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TokenWithoutCustomRelays => f.write_str(
+                "relay_auth_token requires custom relay_urls; it is not used with the default \
+                 iroh relays",
+            ),
+            Self::InvalidUrl { url, reason } => write!(f, "Invalid relay URL: {url}: {reason}"),
+            Self::TokenWithoutTls { url } => write!(
+                f,
+                "relay_auth_token requires https:// or wss:// relay URLs, and {url} is neither: \
+                 the token is sent only over TLS (a relay reached over http:// or ws:// would \
+                 get it in the clear)"
+            ),
+            Self::QuicAddrDiscoveryWithoutCustomRelays => f.write_str(
+                "the QUIC address discovery setting requires custom relay_urls; the default \
+                 iroh relays keep iroh's own",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RelayConfigError {}
+
 impl RelayConfig {
     /// Parse raw config strings with no relay auth token.
     ///
     /// Thin wrapper over [`Self::from_urls_with_token`]; see there for behavior.
-    pub fn from_urls(urls: &[String]) -> Result<Self> {
+    pub fn from_urls(urls: &[String]) -> Result<Self, RelayConfigError> {
         Self::from_urls_with_token(urls, None)
     }
 
@@ -188,16 +234,17 @@ impl RelayConfig {
     /// token, a plain-HTTP relay URL is accepted: the relay connection then
     /// carries no secret, and peer traffic is encrypted end to end either
     /// way.
-    pub fn from_urls_with_token(urls: &[String], auth_token: Option<String>) -> Result<Self> {
+    pub fn from_urls_with_token(
+        urls: &[String],
+        auth_token: Option<String>,
+    ) -> Result<Self, RelayConfigError> {
         let auth_token = auth_token.and_then(|token| {
             let token = token.trim();
             (!token.is_empty()).then(|| token.to_string())
         });
         if urls.is_empty() {
             if auth_token.is_some() {
-                anyhow::bail!(
-                    "relay_auth_token requires custom relay_urls; it is not used with the default iroh relays"
-                );
+                return Err(RelayConfigError::TokenWithoutCustomRelays);
             }
             return Ok(Self::Default);
         }
@@ -205,7 +252,10 @@ impl RelayConfig {
         for url in urls {
             let url = url
                 .parse::<RelayUrl>()
-                .with_context(|| format!("Invalid relay URL: {url}"))?;
+                .map_err(|error| RelayConfigError::InvalidUrl {
+                    url: url.clone(),
+                    reason: crate::error_chain(&error),
+                })?;
             if !parsed.contains(&url) {
                 parsed.push(url);
             }
@@ -213,11 +263,7 @@ impl RelayConfig {
         if auth_token.is_some()
             && let Some(url) = parsed.iter().find(|url| !takes_a_token(url))
         {
-            anyhow::bail!(
-                "relay_auth_token requires https:// or wss:// relay URLs, and {url} is neither: \
-                 the token is sent only over TLS (a relay reached over http:// or ws:// would \
-                 get it in the clear)"
-            );
+            return Err(RelayConfigError::TokenWithoutTls { url: url.clone() });
         }
         Ok(Self::Custom(CustomRelays {
             urls: parsed,
@@ -239,7 +285,7 @@ impl RelayConfig {
         urls: &[String],
         auth_token: Option<String>,
         quic_addr_discovery: Option<bool>,
-    ) -> Result<Self> {
+    ) -> Result<Self, RelayConfigError> {
         let config = Self::from_urls_with_token(urls, auth_token)?;
         match quic_addr_discovery {
             Some(enabled) => config.with_quic_addr_discovery(enabled),
@@ -268,12 +314,9 @@ impl RelayConfig {
     ///
     /// An error with the default relays, which are iroh's own and keep its
     /// settings, whichever value is given.
-    pub fn with_quic_addr_discovery(self, enabled: bool) -> Result<Self> {
+    pub fn with_quic_addr_discovery(self, enabled: bool) -> Result<Self, RelayConfigError> {
         match self {
-            Self::Default => anyhow::bail!(
-                "the QUIC address discovery setting requires custom relay_urls; the default iroh \
-                 relays keep iroh's own"
-            ),
+            Self::Default => Err(RelayConfigError::QuicAddrDiscoveryWithoutCustomRelays),
             Self::Custom(custom) => Ok(Self::Custom(CustomRelays {
                 quic_addr_discovery: enabled,
                 ..custom
@@ -432,31 +475,112 @@ pub(crate) async fn probe_relay(
     relay_url: &RelayUrl,
     auth_token: Option<&str>,
     closes: &PendingCloses,
-) -> Result<()> {
+) -> Result<(), RelayFailure> {
     let endpoint = probe_endpoint_builder(relay_url, auth_token)
         .bind()
         .await
-        .with_context(|| format!("Failed to bind probe endpoint for relay {relay_url}"))?;
+        .map_err(|error| {
+            RelayFailure::new(
+                relay_url,
+                RelayFailureKind::Bind,
+                format!(
+                    "Failed to bind probe endpoint for relay {relay_url}: {}",
+                    crate::error_chain(&error)
+                ),
+            )
+        })?;
     let mut cancelled = CloseIfCancelled::new(&endpoint, closes);
     let outcome = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, endpoint.online()).await;
     // Read why before closing: the probe map holds this one relay, so its
     // status (if selected at all) carries the last connection failure.
     let failure = outcome.is_err().then(|| {
-        endpoint
-            .home_relay_status()
-            .get()
-            .first()
-            .map_or_else(|| "no home relay selected".to_string(), relay_failure)
+        endpoint.home_relay_status().get().first().map_or_else(
+            || {
+                (
+                    RelayFailureKind::NotConnected,
+                    "no home relay selected".to_string(),
+                )
+            },
+            |status| (relay_failure_kind(status), relay_failure(status)),
+        )
     });
     // Closed below, on this function's own path.
     cancelled.disarm(false);
     crate::endpoint::close_endpoint(endpoint, closes).await;
     match failure {
         None => Ok(()),
-        Some(failure) => anyhow::bail!(
-            "did not come online within {}s: {failure}",
-            RELAY_CONNECT_TIMEOUT.as_secs()
-        ),
+        Some((kind, failure)) => Err(RelayFailure::new(
+            relay_url,
+            kind,
+            format!(
+                "did not come online within {}s: {failure}",
+                RELAY_CONNECT_TIMEOUT.as_secs()
+            ),
+        )),
+    }
+}
+
+/// Why a custom relay did not come online for its probe: which relay
+/// ([`url`](Self::url)), how it failed ([`kind`](Self::kind)), and as
+/// `Display` the whole account of it, without the URL.
+#[derive(Debug, Clone)]
+pub struct RelayFailure {
+    url: RelayUrl,
+    kind: RelayFailureKind,
+    message: String,
+}
+
+impl RelayFailure {
+    pub(crate) fn new(url: &RelayUrl, kind: RelayFailureKind, message: String) -> Self {
+        Self {
+            url: url.clone(),
+            kind,
+            message,
+        }
+    }
+
+    pub fn url(&self) -> &RelayUrl {
+        &self.url
+    }
+
+    pub fn kind(&self) -> RelayFailureKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for RelayFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// The ways a relay fails its probe. `#[non_exhaustive]`: a later release
+/// may add one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RelayFailureKind {
+    /// The probe's own endpoint could not be bound, which says nothing about
+    /// the relay.
+    Bind,
+    /// The relay denied the connection: over its auth token, or over the URL
+    /// it was dialed at when the relay's `relay_urls` do not list it. Unlike
+    /// the others, it does not clear up by retrying with the same settings.
+    AuthDenied,
+    /// The connection to the relay failed.
+    Disconnected,
+    /// No connection to the relay was made, with no error to show for it.
+    NotConnected,
+}
+
+/// How a relay in `status` is not connected; [`relay_failure`] is the
+/// account of it.
+fn relay_failure_kind(status: &RelayStatus) -> RelayFailureKind {
+    if status.auth_denied_reason().is_some() {
+        RelayFailureKind::AuthDenied
+    } else if status.last_error().is_some() {
+        RelayFailureKind::Disconnected
+    } else {
+        RelayFailureKind::NotConnected
     }
 }
 
@@ -487,7 +611,7 @@ struct ProbeProgress {
     /// Of those, how many have been probed.
     probed: usize,
     /// The relays that did not come online, with why.
-    failures: Vec<(RelayUrl, String)>,
+    failures: Vec<RelayFailure>,
     /// The relays taken out of the endpoint's relay map.
     left_out: Vec<RelayUrl>,
 }
@@ -502,23 +626,16 @@ impl ProbeProgress {
     }
 
     /// Why the start failed when [`Self::all_failed`].
-    fn all_failed_error(&self) -> anyhow::Error {
-        match self.total {
-            1 => anyhow::anyhow!(
-                "the single custom relay failed to come online (no other relay is configured):\n  {}",
-                self.describe_failures()
-            ),
-            n => anyhow::anyhow!(
-                "all {n} custom relays failed to come online:\n  {}",
-                self.describe_failures()
-            ),
+    fn all_failed_error(&self) -> EndpointError {
+        EndpointError::RelaysFailed {
+            failures: self.failures.clone(),
         }
     }
 
     fn describe_failures(&self) -> String {
         self.failures
             .iter()
-            .map(|(url, e)| format!("{url}: {e}"))
+            .map(|failure| format!("{}: {failure}", failure.url()))
             .collect::<Vec<_>>()
             .join("\n  ")
     }
@@ -691,7 +808,7 @@ async fn apply_relay_probes(
         let Some((url, result)) = next else {
             break;
         };
-        let failure = result.err().map(|e| format!("{e:#}"));
+        let failure = result.err();
         let mut left_out = false;
         let endpoint = slot.get();
         if let (Some(failure), Some(endpoint)) = (&failure, &endpoint) {
@@ -719,7 +836,7 @@ async fn apply_relay_probes(
         progress.send_modify(|progress| {
             progress.probed += 1;
             if let Some(failure) = failure {
-                progress.failures.push((url.clone(), failure));
+                progress.failures.push(failure);
             }
             if left_out {
                 progress.left_out.push(url.clone());
@@ -759,7 +876,7 @@ pub(crate) async fn wait_online_beside(
     endpoint: &Endpoint,
     probes: &RelayProbes,
     qad_wait: Duration,
-) -> Result<()> {
+) -> Result<(), EndpointError> {
     // Online means connected to a relay. A probe is a connection of its own
     // and can fail on a relay the endpoint is connected through, so every
     // failure is checked against the live connection first.
@@ -775,12 +892,7 @@ pub(crate) async fn wait_online_beside(
     // other: it may have settled already, every relay failed included.
     probes.0.mark_changed();
     let mut window = RELAY_CONNECT_TIMEOUT + qad_wait;
-    let timed_out = |window: Duration| {
-        anyhow::anyhow!(
-            "Endpoint failed to come online after {}s - check relay server connectivity",
-            window.as_secs()
-        )
-    };
+    let timed_out = |window: Duration| EndpointError::Offline { window };
     let mut deadline = Some(Instant::now() + window);
     let mut left_out = 0;
     let mut probing = true;
@@ -838,6 +950,15 @@ mod tests {
 
     const RELAY: &str = "https://relay.example.com./";
     const RELAY2: &str = "https://relay2.example.com./";
+
+    /// A relay that failed its probe.
+    fn down(url: &str) -> RelayFailure {
+        RelayFailure::new(
+            &url.parse().unwrap(),
+            RelayFailureKind::Disconnected,
+            "down".to_string(),
+        )
+    }
 
     fn two() -> [String; 2] {
         [RELAY.to_string(), RELAY2.to_string()]
@@ -960,6 +1081,38 @@ mod tests {
         assert!(without.auth_token.is_none());
     }
 
+    /// Each way settings make no relay configuration is a variant of its own.
+    #[test]
+    fn a_refused_setting_says_which_it_was() {
+        let token = || Some("secret".to_string());
+        assert!(matches!(
+            RelayConfig::from_urls_with_token(&[], token()),
+            Err(RelayConfigError::TokenWithoutCustomRelays)
+        ));
+        assert!(matches!(
+            RelayConfig::Default.with_quic_addr_discovery(false),
+            Err(RelayConfigError::QuicAddrDiscoveryWithoutCustomRelays)
+        ));
+        match RelayConfig::from_urls(&["not a url".to_string()]).unwrap_err() {
+            RelayConfigError::InvalidUrl {
+                ref url,
+                ref reason,
+                ..
+            } => {
+                assert_eq!(url, "not a url");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        let plaintext = "http://relay.example.com./";
+        match RelayConfig::from_urls_with_token(&[plaintext.to_string()], token()).unwrap_err() {
+            RelayConfigError::TokenWithoutTls { url, .. } => {
+                assert_eq!(url, plaintext.parse::<RelayUrl>().unwrap())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn empty_urls_no_token_is_default() {
         let cfg = RelayConfig::from_urls_with_token(&[], None).unwrap();
@@ -1023,10 +1176,17 @@ mod tests {
             probed: 1,
             ..ProbeProgress::default()
         };
-        progress
-            .failures
-            .push((RELAY.parse().unwrap(), "down".to_string()));
+        progress.failures.push(down(RELAY));
         assert!(progress.all_failed());
+        // Each relay comes with how it failed, not only with why in words.
+        match progress.all_failed_error() {
+            EndpointError::RelaysFailed { failures, .. } => {
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].url(), &RELAY.parse::<RelayUrl>().unwrap());
+                assert_eq!(failures[0].kind(), RelayFailureKind::Disconnected);
+            }
+            other => panic!("{other:?}"),
+        }
         let err = progress.all_failed_error().to_string();
         assert!(
             err.contains("the single custom relay failed to come online") && err.contains("down"),
@@ -1169,9 +1329,7 @@ mod tests {
         tx.send_modify(|progress| {
             progress.probed = 2;
             for url in [RELAY, RELAY2] {
-                progress
-                    .failures
-                    .push((url.parse().unwrap(), "down".to_string()));
+                progress.failures.push(down(url));
             }
         });
         drop(tx);
@@ -1238,7 +1396,7 @@ mod tests {
             tx.send_modify(|progress| {
                 let url: RelayUrl = RELAY.parse().unwrap();
                 progress.probed = 1;
-                progress.failures.push((url.clone(), "down".to_string()));
+                progress.failures.push(down(RELAY));
                 progress.left_out.push(url);
             });
             tokio::time::sleep(Duration::from_secs(1)).await;
