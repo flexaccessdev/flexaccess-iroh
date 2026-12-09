@@ -85,7 +85,7 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
    connection.
 2. The client checks them against the server key it pinned — in practice the
    71-character `SHA384:` fingerprint, which the server's operator reads with
-   `flexaccess-keys show-auth-key --fingerprint` — and closes the connection if
+   `flexaccess-keys show-server-key` — and closes the connection if
    they fail, before sending any application data, its own proof included:
    an impostor never sees the client's ML-DSA-87 key, proof or payload. It
    does see the client's Ed25519 endpoint id, which iroh's TLS handshake
@@ -93,7 +93,7 @@ The order matters, and [`auth`](../src/auth.rs) documents it for applications:
    id lets it link that client's connections.
 3. The client sends its public key and proof; the server checks that the
    key's `mldsa87-id:` public key ID, its SHA-384 and a checksum (which
-   `flexaccess-keys show-auth-key` prints), is listed in its
+   `flexaccess-keys show-client-key` prints), is listed in its
    authorized-clients file, and then the proof, before serving anything. The
    first check is the application's, against wherever it keeps its clients; `auth::verify_client_session_signature` is the
    second only. Anyone can make a keypair and prove it, so a proof alone
