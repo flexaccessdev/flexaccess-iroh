@@ -36,12 +36,12 @@ takes the resulting `iroh::SecretKey` / `flexaccess_keys` values.
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.1.0" }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.2.0" }
 # or, with mDNS local-network discovery (compiled out on iOS): every endpoint
 # looks peers up over it, and only one that publishes its address announces itself:
-flexaccess-iroh = { git = "...", tag = "v0.1.0", features = ["mdns"] }
+flexaccess-iroh = { git = "...", tag = "v0.2.0", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.1.0", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.2.0", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies
