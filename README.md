@@ -30,18 +30,31 @@ files — paths, formats, error hints, permissions — are the application's
 (client key files come through [flexaccess-keys]' own loaders), and the crate
 takes the resulting `iroh::SecretKey` / `flexaccess_keys` values.
 
+Errors are typed, one enum for each part that can fail: `auth::AuthError`,
+`relay::RelayConfigError` and `endpoint::EndpointError`. Each failure an
+application may need to tell from another is a variant of its own. Where the
+key library refused or failed, its own `flexaccess_keys::Error` comes with it
+(a mistyped private key is `AuthError::PrivateKey` holding a
+`flexaccess_keys::Error::Token` whose kind is `Mistyped`), and where every
+custom relay failed its startup probe, each comes as a `relay::RelayFailure`
+with its URL and how it failed (`RelayFailureKind::AuthDenied`, which does not
+clear up by retrying, is told from a connection that failed). So telling two
+failures apart takes no new release of this crate. `Display` gives the whole
+message, the cause included. The enums are `#[non_exhaustive]`, so a patch
+release can add a variant.
+
 [flexaccess-keys]: https://github.com/flexaccessdev/flexaccess-keys
 
 ## Depending on it
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.2.2" }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.3.0" }
 # or, with mDNS local-network discovery (compiled out on iOS): every endpoint
 # looks peers up over it, and only one that publishes its address announces itself:
-flexaccess-iroh = { git = "...", tag = "v0.2.2", features = ["mdns"] }
+flexaccess-iroh = { git = "...", tag = "v0.3.0", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.2.2", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.3.0", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies

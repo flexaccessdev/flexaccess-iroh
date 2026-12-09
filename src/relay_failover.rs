@@ -263,7 +263,7 @@ impl FailoverRelays for EndpointRelays<'_> {
             }
             Err(e) => {
                 log::warn!(
-                    "{url} is still not connectable ({e:#}); leaving it out of the relay map, \
+                    "{url} is still not connectable ({e}); leaving it out of the relay map, \
                      next check in {}s",
                     RELAY_RESTORE_INTERVAL.as_secs()
                 );

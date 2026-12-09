@@ -10,9 +10,9 @@
 //! [`endpoint_builder`], then hand it to [`create_endpoint`].
 
 use crate::relay::{
-    EndpointSlot, RelayConfig, RelayProbes, online_timeout, qad_wait, wait_online_beside,
+    EndpointSlot, RelayConfig, RelayFailure, RelayProbes, online_timeout, qad_wait,
+    wait_online_beside,
 };
-use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, join_all};
 use iroh::{
@@ -27,6 +27,58 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::task::{AbortHandle, JoinHandle};
+
+/// Why [`create_endpoint`] made no endpoint.
+///
+/// `Display` gives the whole message, the cause included, and
+/// [`source`](std::error::Error::source) is always `None`, so a caller that
+/// prints an error's chain prints nothing twice. `#[non_exhaustive]`: a later
+/// release may add a variant.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum EndpointError {
+    /// iroh could not bind the endpoint.
+    Bind(Box<iroh::endpoint::BindError>),
+    /// Every custom relay failed its startup probe: each with how and why.
+    #[non_exhaustive]
+    RelaysFailed { failures: Vec<RelayFailure> },
+    /// The endpoint was still offline when its wait ended. `window` is the
+    /// last window it was given, which starts over when the probe takes a
+    /// relay out of the relay map, so the whole wait may have been longer.
+    #[non_exhaustive]
+    Offline { window: Duration },
+}
+
+impl std::fmt::Display for EndpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bind(error) => write!(
+                f,
+                "Failed to create iroh endpoint: {}",
+                crate::error_chain(error)
+            ),
+            Self::RelaysFailed { failures } => {
+                match failures.len() {
+                    1 => f.write_str(
+                        "the single custom relay failed to come online (no other relay is \
+                         configured):",
+                    )?,
+                    n => write!(f, "all {n} custom relays failed to come online:")?,
+                }
+                failures
+                    .iter()
+                    .try_for_each(|failure| write!(f, "\n  {}: {failure}", failure.url()))
+            }
+            Self::Offline { window } => write!(
+                f,
+                "Endpoint failed to come online after {}s - check relay server connectivity",
+                window.as_secs()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EndpointError {}
 
 /// Bound wait on the graceful close of an endpoint being given up on: one
 /// that never came online, a relay probe's, or a consumer's on an error exit
@@ -411,12 +463,12 @@ pub async fn create_endpoint(
     relay_config: &RelayConfig,
     builder: EndpointBuilder,
     closes: &PendingCloses,
-) -> Result<CreatedEndpoint> {
+) -> Result<CreatedEndpoint, EndpointError> {
     relay_config.log_status();
     let endpoint = builder
         .bind()
         .await
-        .context("Failed to create iroh endpoint")?;
+        .map_err(|error| EndpointError::Bind(Box::new(error)))?;
     let (relays, probing) = RelayProbes::start(&endpoint, relay_config, closes);
     let mut cancelled = CloseIfCancelled::new(&endpoint, closes);
     if let Some((task, slot)) = probing {

@@ -82,7 +82,6 @@
 //! context guarantees a proof made for one application can never satisfy
 //! another that shares the key format.
 
-use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use flexaccess_keys::{Fingerprint, PrivateKey, PublicKey};
 use iroh::endpoint::Connection;
@@ -97,6 +96,50 @@ pub const SERVER_EXPORTER_LABEL: &[u8] = b"EXPORTER-flexaccess-auth-server";
 
 /// How many bytes a session binding exports.
 pub const SESSION_BINDING_LENGTH: usize = 64;
+
+/// Why a key was not made or read, or a proof not signed.
+///
+/// A key that was refused or a fault of the key library comes with the key
+/// library's own error, whose variants and kinds say which it was: an
+/// application telling a mistyped key from text that is no key reads
+/// [`AuthError::PrivateKey`]'s [`flexaccess_keys::Error`] and needs nothing
+/// new from this crate.
+///
+/// `Display` gives the whole message, the cause included, and
+/// [`source`](std::error::Error::source) is always `None`, so a caller that
+/// prints an error's chain prints nothing twice. `#[non_exhaustive]`: a later
+/// release may add a variant.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AuthError {
+    /// [`ClientKey::generate`]: the key library could not make a keypair.
+    GenerateKey(flexaccess_keys::Error),
+    /// [`ClientKey::from_secret_str`]: the text is no private key (a
+    /// [`flexaccess_keys::Error::Token`], whose kind says how it was
+    /// refused), or the key library failed on one that is (a
+    /// [`flexaccess_keys::Error::Fault`]).
+    PrivateKey(flexaccess_keys::Error),
+    /// The connection's TLS session gave no session binding to sign: its
+    /// exporter refused, and says no more than that.
+    SessionBinding,
+    /// The key library could not sign the session binding.
+    Sign(flexaccess_keys::Error),
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GenerateKey(error) => {
+                write!(f, "Failed to generate an authentication keypair: {error}")
+            }
+            Self::PrivateKey(error) => write!(f, "Invalid authentication private key: {error}"),
+            Self::SessionBinding => f.write_str("Failed to export the session binding"),
+            Self::Sign(error) => write!(f, "Failed to sign the session binding: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}
 
 /// Which side a proof is for; each has its own exporter label.
 #[derive(Clone, Copy)]
@@ -141,19 +184,14 @@ impl ClientKey {
     /// Generate a fresh random keypair. Fails only when the system RNG is
     /// unavailable — fallible rather than panicking because FFI surfaces call
     /// this, and a panic there aborts the host app process.
-    pub fn generate() -> Result<Self> {
-        let private = PrivateKey::generate()
-            .map_err(anyhow::Error::from)
-            .context("Failed to generate an authentication keypair")?;
+    pub fn generate() -> Result<Self, AuthError> {
+        let private = PrivateKey::generate().map_err(AuthError::GenerateKey)?;
         Ok(private.into())
     }
 
     /// Parse an encoded secret key (`mldsa87-sec:...`).
-    pub fn from_secret_str(s: &str) -> Result<Self> {
-        let private = s
-            .parse::<PrivateKey>()
-            .map_err(anyhow::Error::from)
-            .context("Invalid authentication private key")?;
+    pub fn from_secret_str(s: &str) -> Result<Self, AuthError> {
+        let private = s.parse::<PrivateKey>().map_err(AuthError::PrivateKey)?;
         Ok(private.into())
     }
 
@@ -175,7 +213,7 @@ impl ClientKey {
     /// The client's proof for `conn` under the application's
     /// domain-separation `context`: a base64url signature of its session
     /// binding. Send it only after the server's proof checked out.
-    pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String> {
+    pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String, AuthError> {
         sign_session(&self.private, Role::Client, context, conn)
     }
 }
@@ -222,7 +260,7 @@ impl ServerKey {
     /// The server's proof for `conn` under the application's
     /// domain-separation `context`: a base64url signature of its session
     /// binding, to send as soon as the connection is accepted.
-    pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String> {
+    pub fn sign_session(&self, context: &[u8], conn: &Connection) -> Result<String, AuthError> {
         sign_session(&self.private, Role::Server, context, conn)
     }
 }
@@ -232,7 +270,7 @@ fn sign_session(
     role: Role,
     context: &[u8],
     conn: &Connection,
-) -> Result<String> {
+) -> Result<String, AuthError> {
     let binding = session_binding(role, context, conn)?;
     sign_binding(private, context, &binding)
 }
@@ -241,11 +279,10 @@ fn sign_binding(
     private: &PrivateKey,
     context: &[u8],
     binding: &[u8; SESSION_BINDING_LENGTH],
-) -> Result<String> {
+) -> Result<String, AuthError> {
     let signature = private
         .sign(&auth_message(context, binding))
-        .map_err(anyhow::Error::from)
-        .context("Failed to sign the session binding")?;
+        .map_err(AuthError::Sign)?;
     Ok(URL_SAFE_NO_PAD.encode(signature))
 }
 
@@ -255,11 +292,10 @@ fn session_binding(
     role: Role,
     context: &[u8],
     conn: &Connection,
-) -> Result<[u8; SESSION_BINDING_LENGTH]> {
+) -> Result<[u8; SESSION_BINDING_LENGTH], AuthError> {
     let mut binding = [0; SESSION_BINDING_LENGTH];
     conn.export_keying_material(&mut binding, role.exporter_label(), context)
-        .map_err(|error| anyhow::anyhow!("{error:?}"))
-        .context("Failed to export the session binding")?;
+        .map_err(|_| AuthError::SessionBinding)?;
     Ok(binding)
 }
 
@@ -387,6 +423,41 @@ mod tests {
         // Another algorithm's key.
         let ed25519 = format!("ed25519-sec:{}", URL_SAFE_NO_PAD.encode([0u8; 32]));
         assert!(ClientKey::from_secret_str(&ed25519).is_err());
+    }
+
+    /// A refused key comes with the key library's own error, which says how
+    /// it was refused: a mistyped key is told from text that is no key.
+    #[test]
+    fn a_refused_secret_says_how_it_was_refused() {
+        use flexaccess_keys::{Error, Token, TokenErrorKind};
+
+        let refusal = |secret: &str| match ClientKey::from_secret_str(secret) {
+            Err(AuthError::PrivateKey(Error::Token(refused))) => {
+                assert_eq!(refused.token(), Token::PrivateKey);
+                let message = AuthError::PrivateKey(Error::Token(refused.clone())).to_string();
+                assert_eq!(
+                    message,
+                    format!("Invalid authentication private key: {refused}")
+                );
+                refused.kind()
+            }
+            other => panic!("{other:?}"),
+        };
+
+        let secret = ClientKey::generate().unwrap().secret_str();
+        // The last character carries checksum bits only.
+        let last = if secret.ends_with('A') { 'B' } else { 'A' };
+        let mistyped = format!("{}{last}", &secret[..secret.len() - 1]);
+        assert_eq!(refusal(&mistyped), TokenErrorKind::Mistyped);
+        assert_eq!(refusal("nope"), TokenErrorKind::Prefix);
+        assert_eq!(refusal("mldsa87-sec:!!!"), TokenErrorKind::Encoding);
+        assert_eq!(refusal("mldsa87-sec:AAAA"), TokenErrorKind::Length);
+
+        // Each error crosses threads and converts into an `anyhow` error.
+        fn portable<T: std::error::Error + Send + Sync + 'static>() {}
+        portable::<AuthError>();
+        portable::<crate::relay::RelayConfigError>();
+        portable::<crate::endpoint::EndpointError>();
     }
 
     #[test]
