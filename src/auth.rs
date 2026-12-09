@@ -4,8 +4,8 @@
 //! Key management lives in
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys): the
 //! `mldsa87-sec:` / `mldsa87-pub:` token format, the public key's SHA-384 as a
-//! `mldsa87-sha384:` public key ID or a `SHA384:` server fingerprint, key
-//! files, authorized-clients parsing, and the `generate-auth-key` /
+//! checksummed `mldsa87-id:` public key ID or a `SHA384:` server fingerprint,
+//! key files, authorized-clients parsing, and the `generate-auth-key` /
 //! `show-auth-key` CLI. Reading key files is the application's job (with
 //! `flexaccess_keys::load_private_key` and
 //! `flexaccess_keys::load_authorized_clients`); this module owns only the

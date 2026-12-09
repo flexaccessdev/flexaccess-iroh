@@ -248,7 +248,7 @@ struct KeygenArgs {
     #[arg(long)]
     authorized_clients: Option<PathBuf>,
     /// Print the key's `SHA384:` server fingerprint instead of its
-    /// `mldsa87-sha384:` public key ID.
+    /// `mldsa87-id:` public key ID.
     #[arg(long)]
     fingerprint: bool,
 }
