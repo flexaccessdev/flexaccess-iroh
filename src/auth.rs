@@ -5,8 +5,8 @@
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys): the
 //! `mldsa87-sec:` / `mldsa87-pub:` token format, the public key's SHA-384 as a
 //! checksummed `mldsa87-id:` public key ID or a `SHA384:` server fingerprint,
-//! key files, authorized-clients parsing, and the `generate-auth-key` /
-//! `show-auth-key` CLI. Reading key files is the application's job (with
+//! key files, authorized-clients parsing, and the client and server key CLI.
+//! Reading key files is the application's job (with
 //! `flexaccess_keys::load_private_key` and
 //! `flexaccess_keys::load_authorized_clients`); this module owns only the
 //! transcript every FlexAccess program uses to prove a keypair over an iroh
