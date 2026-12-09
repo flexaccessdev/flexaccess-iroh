@@ -47,7 +47,7 @@ use log::{error, info, warn};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -793,7 +793,15 @@ fn keygen(args: KeygenArgs) -> Result<()> {
     // authorized-clients entry, built first so an invalid comment leaves no key file behind.
     let entry =
         AuthorizedClient::new(key.public_key().id(), &args.comment).map_err(anyhow::Error::from)?;
-    let key_file = key.to_key_file(SystemTime::now());
+    // The key's name in its role: a server's fingerprint, which its clients
+    // pin, or a client's public key ID, which a server lists.
+    let name = if args.fingerprint {
+        key.public_key().fingerprint().to_string()
+    } else {
+        entry.id().to_string()
+    };
+    // The key file holds that name on a line above the private token.
+    let key_file = format!("{name}\n{}\n", key.to_token());
     flexaccess_keys::write_private_key_file(&args.private_key_file, &key_file, false)
         .map_err(anyhow::Error::from)?;
     if let Some(path) = &args.authorized_clients {
@@ -805,11 +813,7 @@ fn keygen(args: KeygenArgs) -> Result<()> {
         use std::io::Write;
         writeln!(file, "{entry}")?;
     }
-    if args.fingerprint {
-        println!("{}", key.public_key().fingerprint());
-    } else {
-        println!("{}", entry.id());
-    }
+    println!("{name}");
     Ok(())
 }
 
