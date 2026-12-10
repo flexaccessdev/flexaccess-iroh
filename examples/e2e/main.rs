@@ -928,8 +928,8 @@ fn pick_ports(count: usize) -> Result<()> {
 // relay-tls
 // ---------------------------------------------------------------------------
 
-/// How long one relay gets for its TCP connection, and for each read and
-/// write of its TLS handshake.
+/// How long one relay gets for a TCP connection to each of its addresses in
+/// turn, and for each read and write of its TLS handshake.
 const RELAY_TLS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Handshake with every relay and print what each settled on; a failure of
@@ -973,14 +973,21 @@ fn relay_tls_handshake(config: &Arc<rustls::ClientConfig>, url: &RelayUrl) -> Re
         bail!("not an https:// or wss:// URL, so iroh dials it without TLS");
     }
     let host = url.host_str().context("the URL has no host")?;
+    // iroh 1.7 hands the host to TLS as the URL has it, and an IPv6 literal
+    // stands in brackets there, which is no TLS server name: an endpoint does
+    // not reach an HTTPS relay at one, whatever its TLS offers.
+    if host.starts_with('[') {
+        bail!(
+            "an IPv6 address: iroh reaches no HTTPS relay at one (the bracketed \
+             host is no TLS server name); use a hostname"
+        );
+    }
     let port = url.port_or_known_default().unwrap_or(443);
-    let addr = (host, port)
+    let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| format!("resolving {host}"))?
-        .next()
-        .with_context(|| format!("{host} has no address"))?;
-    let mut tcp = std::net::TcpStream::connect_timeout(&addr, RELAY_TLS_TIMEOUT)
-        .with_context(|| format!("connecting to {addr}"))?;
+        .collect();
+    let mut tcp = connect_any(host, &addrs)?;
     tcp.set_read_timeout(Some(RELAY_TLS_TIMEOUT))?;
     tcp.set_write_timeout(Some(RELAY_TLS_TIMEOUT))?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
@@ -998,4 +1005,23 @@ fn relay_tls_handshake(config: &Arc<rustls::ClientConfig>, url: &RelayUrl) -> Re
         .context("the handshake reports no cipher suite")?
         .suite();
     Ok(format!("{group:?} {suite:?}"))
+}
+
+/// Connect to the first of `addrs` that answers, since iroh reaches a relay
+/// over any of its addresses (one reachable over IPv4 only, say). One after
+/// the other, each with [`RELAY_TLS_TIMEOUT`] to itself: slower than iroh's
+/// concurrent attempts when an address never answers, and never short of time
+/// for one that does.
+fn connect_any(host: &str, addrs: &[std::net::SocketAddr]) -> Result<std::net::TcpStream> {
+    let mut failures = Vec::new();
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(addr, RELAY_TLS_TIMEOUT) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => failures.push(format!("{addr}: {e}")),
+        }
+    }
+    if failures.is_empty() {
+        bail!("{host} has no address");
+    }
+    bail!("connecting to {host}: {}", failures.join("; "))
 }

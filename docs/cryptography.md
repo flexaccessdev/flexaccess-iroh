@@ -220,13 +220,19 @@ requirements as configured by default:
 - **n0's public relays** and n0's DNS and pkarr server.
 
 To check a relay, or the front it sits behind, make the handshake an endpoint
-makes, with the e2e harness or with OpenSSL 3.5 or later:
+makes with the e2e harness, which also verifies the certificate and hostname
+as an endpoint does. OpenSSL 3.5 or later, given the same groups and cipher
+suites, shows the key exchange alone: it prints the group even when the
+certificate does not verify.
 
 ```sh
 cargo run --example e2e -- relay-tls https://relay.example.com
 # https://relay.example.com/ X25519MLKEM768 TLS13_AES_256_GCM_SHA384
 
-openssl s_client -connect relay.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>/dev/null \
+# The key exchange only, not the certificate:
+openssl s_client -connect relay.example.com:443 -tls1_3 \
+  -groups MLKEM1024:X25519MLKEM768 \
+  -ciphersuites TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256 </dev/null 2>/dev/null \
   | grep 'Negotiated TLS1.3 group'
 # Negotiated TLS1.3 group: X25519MLKEM768
 ```

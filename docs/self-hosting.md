@@ -92,14 +92,19 @@ cargo install iroh-relay --version 1.7.0 --features server
 iroh-relay --config-path relay.toml   # -c is the short form; there is no --config
 ```
 
-Check the key exchange a client gets, with OpenSSL 3.5 or later or with this
-repository's e2e harness, which makes the handshake on the programs' own TLS
-provider:
+Check the key exchange a client gets with this repository's e2e harness, which
+makes the handshake on the programs' own TLS provider and verifies the relay's
+certificate and hostname as they do. OpenSSL 3.5 or later, given the groups
+and cipher suites that provider offers, shows the key exchange alone: the
+command below prints the group even when the certificate does not verify.
 
 ```bash
-openssl s_client -connect relay.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>/dev/null \
-  | grep 'Negotiated TLS1.3 group'      # Negotiated TLS1.3 group: X25519MLKEM768
 cargo run --example e2e -- relay-tls https://relay.example.com
+# The key exchange only, not the certificate:
+openssl s_client -connect relay.example.com:443 -tls1_3 \
+  -groups MLKEM1024:X25519MLKEM768 \
+  -ciphersuites TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256 </dev/null 2>/dev/null \
+  | grep 'Negotiated TLS1.3 group'      # Negotiated TLS1.3 group: X25519MLKEM768
 ```
 
 A relay that fails this check answers `curl` and a browser, which fall back to
@@ -275,10 +280,11 @@ iroh 1.6.0 and iroh-relay 1.6.0 add relay protocol v3, in which a client signs
 the relay's challenge together with the URL it dialed, so that a malicious
 relay cannot replay the signature to another relay. The relay accepts such a
 signature only for a URL in its `relay_urls`. The setting needs iroh-relay
-1.6.0, so upgrade the relay first:
+1.6.0 or later, so upgrade the relay first (to 1.7.0, which a relay serving
+its own TLS needs anyway; see [Production relay with TLS](#production-relay-with-tls)):
 
 ```bash
-cargo install iroh-relay --version 1.6.0 --features server
+cargo install iroh-relay --version 1.7.0 --features server
 ```
 
 ```toml
