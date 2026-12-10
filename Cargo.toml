@@ -1,6 +1,6 @@
 [package]
 name = "flexaccess-iroh"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Shared iroh transport layer for FlexAccess applications: relay configuration and probing, endpoint building, in-place home-relay failover, and the endpoint-bound public-key auth transcript"
 license = "MIT"
@@ -23,7 +23,7 @@ base64 = "0.22"
 # tokens, `mldsa87-id:` public key IDs and `SHA384:` server fingerprints,
 # key files, authorized-clients parsing). Re-exported as `flexaccess_keys` so
 # consumers see exactly the version this crate signs and verifies with.
-flexaccess-keys = { git = "https://github.com/flexaccessdev/flexaccess-keys", tag = "v0.3.0", default-features = false }
+flexaccess-keys = { git = "https://github.com/flexaccessdev/flexaccess-keys", tag = "v0.3.1", default-features = false }
 futures = "0.3"
 # A range, deliberately: every consumer resolves one `iroh` 1.6.x for its own
 # workspace and this crate compiles against it. A consumer on a fork of iroh

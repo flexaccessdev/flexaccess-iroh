@@ -828,7 +828,7 @@ checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
 
 [[package]]
 name = "flexaccess-iroh"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -851,8 +851,8 @@ dependencies = [
 
 [[package]]
 name = "flexaccess-keys"
-version = "0.3.0"
-source = "git+https://github.com/flexaccessdev/flexaccess-keys?tag=v0.3.0#1fe68898dcab4397c896c46559f46e9b31aef6df"
+version = "0.3.1"
+source = "git+https://github.com/flexaccessdev/flexaccess-keys?tag=v0.3.1#d6d9f2333159904f3bfbe602bd47b4072d47a45f"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
