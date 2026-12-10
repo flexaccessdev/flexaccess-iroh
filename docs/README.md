@@ -20,7 +20,8 @@ It carries `RelayConfig` (one
 or more custom relays, a single one in reduced-redundancy mode) and the per-relay startup probe, the common endpoint
 builder (and relay-only mode), endpoint creation that runs the probe beside
 the endpoint and takes the relays that fail it out of the relay map, the server-side in-place home-relay failover that restores them, and
-the TLS crypto provider (ML-KEM-1024 required) and the mutual, session-bound
+the TLS crypto provider (ML-KEM-1024 required between peers, no classical key
+exchange anywhere) and the mutual, session-bound
 ML-DSA-87 auth transcript over
 [`flexaccess-keys`](https://github.com/flexaccessdev/flexaccess-keys). A fix to
 any of that lands in the crate and reaches every program on its next tag bump,
@@ -39,9 +40,10 @@ crate's `iroh` to that fork with `[patch.crates-io]` so the graph holds one
 
 - **[cryptography.md](cryptography.md)** — every algorithm the transport and
   its authentication use, mapped to NSA's post-quantum advisory: ML-KEM-1024
-  required on accepted connections, mutual ML-DSA-87 session-bound
-  authentication, what stays classical (iroh's Ed25519 endpoint identity, relay
-  TLS), and the not-yet-implemented path to post-quantum relay TLS.
+  required on accepted connections, the post-quantum hybrid X25519MLKEM768 to
+  relays, mutual ML-DSA-87 session-bound authentication, what stays classical
+  (iroh's Ed25519 endpoint identity, relay certificates), and what relay TLS
+  still lacks for the CNSA 2.0 level.
 - **[relays-and-address-lookup.md](relays-and-address-lookup.md)** — the core
   shared design. Default vs custom relays, how that single choice also decides
   whether n0 internet discovery is on, relay hints, the shared relay auth token,

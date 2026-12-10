@@ -20,6 +20,7 @@ through real relays — deliberately not an application. Built with
 | `fake-relay` | a relay that answers the net-report probe (`GET /ping`) but refuses relay connections — the outage shape the failover exists for |
 | `delay-proxy` | a TCP proxy adding latency to each new connection, so the relay behind it always measures slower |
 | `pick-port` | free localhost ports |
+| `relay-tls` | not a fixture: makes one TLS handshake with each `https://` or `wss://` relay URL it is given, on this crate's crypto provider and the roots iroh verifies a relay with, and prints the key exchange group and cipher suite it settled on (`https://relay.example.com/ X25519MLKEM768 TLS13_AES_256_GCM_SHA384`). Exits non-zero if any relay cannot be reached that way — one that speaks no post-quantum key exchange, such as an `iroh-relay` before 1.7.0 serving its own TLS |
 
 Everything a product adds — its ALPN, QUIC tuning, config files, forwarding —
 is left out, so a failure here is a failure of this crate or of iroh.
@@ -76,5 +77,8 @@ The `e2e` job in `.github/workflows/ci.yml` runs the offline suites,
 `run_quic_addr_discovery.sh --n0-only` last, whatever came before: its n0
 section, the suite's only check that QAD answers, uses n0's public relays as
 custom relays, so its failure never skips an offline suite, and it runs
-without local relays, so their setup cannot keep it from running. The default-relay run of `run_e2e.sh` needs
+without local relays, so their setup cannot keep it from running. With it runs
+`relay-tls` against n0's four production relays and `dns.iroh.link`: this
+crate's provider has no classical key exchange, so the default relays work
+only while n0 serves a post-quantum one. The default-relay run of `run_e2e.sh` needs
 n0's DNS as well and is left to a developer machine.

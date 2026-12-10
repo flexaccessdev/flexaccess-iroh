@@ -74,7 +74,8 @@
 //!
 //! Both verifiers also refuse any proof on a session whose key exchange was
 //! not ML-KEM-1024 ([`crate::crypto::is_ml_kem_1024`]). A dialing endpoint
-//! completes X25519 if the endpoint it reaches picks it ([`crate::crypto`]);
+//! completes the hybrid X25519MLKEM768 if the endpoint it reaches picks it
+//! ([`crate::crypto`]);
 //! a server of this crate never does, but a holder of the server's key running
 //! another TLS stack could, and its proof would otherwise verify. With the
 //! check, every session a client sends its proof or data over is ML-KEM-1024
@@ -501,13 +502,9 @@ mod tests {
     }
 
     async fn endpoint() -> Endpoint {
-        endpoint_with(crate::crypto::crypto_provider()).await
-    }
-
-    async fn endpoint_with(provider: std::sync::Arc<rustls::crypto::CryptoProvider>) -> Endpoint {
         Endpoint::builder(presets::Empty)
             .relay_mode(RelayMode::Disabled)
-            .crypto_provider(provider)
+            .crypto_provider(crate::crypto::crypto_provider())
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -620,20 +617,21 @@ mod tests {
     }
 
     /// The genuine server key, proving itself correctly, on a session its
-    /// classical TLS stack settled on X25519: refused, so a client never sends
-    /// its proof or data over a classical session.
+    /// TLS stack (iroh 1.7's own provider here) settled on the hybrid
+    /// X25519MLKEM768: refused, so a client never sends its proof or data
+    /// over a session that is not ML-KEM-1024.
     #[tokio::test]
-    async fn a_server_proof_on_a_classical_session_is_refused() {
-        use rustls::crypto::{CryptoProvider, aws_lc_rs};
+    async fn a_server_proof_on_a_session_without_ml_kem_1024_is_refused() {
         let client = endpoint().await;
-        let classical_server = endpoint_with(std::sync::Arc::new(CryptoProvider {
-            kx_groups: vec![aws_lc_rs::kx_group::X25519],
-            ..aws_lc_rs::default_provider()
-        }))
-        .await;
+        let stock_server = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
         let key = server_key();
 
-        let (dialed, accepted) = connect(&client, &classical_server).await;
+        let (dialed, accepted) = connect(&client, &stock_server).await;
         assert!(!crate::crypto::is_ml_kem_1024(&dialed));
         let sig = key.sign_session(CONTEXT, &accepted).unwrap();
         assert!(!verify_server_session_signature(
@@ -645,6 +643,6 @@ mod tests {
         ));
 
         client.close().await;
-        classical_server.close().await;
+        stock_server.close().await;
     }
 }

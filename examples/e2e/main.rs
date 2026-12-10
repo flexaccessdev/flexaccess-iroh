@@ -27,6 +27,11 @@
 //! is a relay that answers net-report probes but refuses relay connections,
 //! `delay-proxy` makes a relay measurably slower, and `pick-port` allocates
 //! free localhost ports.
+//!
+//! `relay-tls` stands apart: it makes one TLS handshake with each HTTPS relay
+//! it is given, on this crate's crypto provider, and prints the key exchange
+//! group the two settled on — the check that a relay, or the front it sits
+//! behind, speaks the post-quantum key exchange an endpoint needs to reach it.
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -42,7 +47,7 @@ use flexaccess_iroh::flexaccess_keys::{
 use flexaccess_iroh::relay::RelayConfig;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig};
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr, Watcher};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr, Watcher};
 use log::{error, info, warn};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -126,6 +131,14 @@ enum Command {
     PickPort {
         #[arg(long, default_value_t = 1)]
         count: usize,
+    },
+    /// Make a TLS handshake with each relay on this crate's crypto provider,
+    /// as an endpoint does to reach it, and print the key exchange group it
+    /// settled on. Fails if any relay cannot be reached that way.
+    RelayTls {
+        /// `https://` or `wss://` relay URL (repeatable).
+        #[arg(required = true)]
+        urls: Vec<RelayUrl>,
     },
 }
 
@@ -285,6 +298,9 @@ async fn run(command: Command) -> Result<ExitCode> {
             .await
             .map(|()| ExitCode::SUCCESS),
         Command::PickPort { count } => pick_ports(count).map(|()| ExitCode::SUCCESS),
+        Command::RelayTls { urls } => tokio::task::spawn_blocking(move || relay_tls(&urls))
+            .await
+            .context("the relay TLS check panicked")?,
     }
 }
 
@@ -906,4 +922,106 @@ fn pick_ports(count: usize) -> Result<()> {
         println!("{}", listener.local_addr()?.port());
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// relay-tls
+// ---------------------------------------------------------------------------
+
+/// How long one relay gets for a TCP connection to each of its addresses in
+/// turn, and for each read and write of its TLS handshake.
+const RELAY_TLS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Handshake with every relay and print what each settled on; a failure of
+/// one does not keep the others from being checked.
+fn relay_tls(urls: &[RelayUrl]) -> Result<ExitCode> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    // What iroh builds for an endpoint's relay connections: this crate's
+    // provider and the embedded Mozilla roots.
+    let config = Arc::new(
+        rustls::ClientConfig::builder_with_provider(flexaccess_iroh::crypto::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .context("the crate's provider supports TLS 1.3")?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    );
+    let mut all_reached = true;
+    for url in urls {
+        match relay_tls_handshake(&config, url) {
+            Ok(settled) => println!("{url} {settled}"),
+            Err(e) => {
+                all_reached = false;
+                println!("{url} FAILED: {e:#}");
+            }
+        }
+    }
+    Ok(if all_reached {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// One TLS handshake with the relay at `url`: its key exchange group and
+/// cipher suite.
+fn relay_tls_handshake(config: &Arc<rustls::ClientConfig>, url: &RelayUrl) -> Result<String> {
+    use std::net::ToSocketAddrs;
+
+    if !matches!(url.scheme(), "https" | "wss") {
+        bail!("not an https:// or wss:// URL, so iroh dials it without TLS");
+    }
+    let host = url.host_str().context("the URL has no host")?;
+    // iroh 1.7 hands the host to TLS as the URL has it, and an IPv6 literal
+    // stands in brackets there, which is no TLS server name: an endpoint does
+    // not reach an HTTPS relay at one, whatever its TLS offers.
+    if host.starts_with('[') {
+        bail!(
+            "an IPv6 address: iroh reaches no HTTPS relay at one (the bracketed \
+             host is no TLS server name); use a hostname"
+        );
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .with_context(|| format!("resolving {host}"))?
+        .collect();
+    let mut tcp = connect_any(host, &addrs)?;
+    tcp.set_read_timeout(Some(RELAY_TLS_TIMEOUT))?;
+    tcp.set_write_timeout(Some(RELAY_TLS_TIMEOUT))?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .with_context(|| format!("{host} is not a TLS server name"))?;
+    let mut tls = rustls::ClientConnection::new(config.clone(), name)?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut tcp).context("TLS handshake")?;
+    }
+    let group = tls
+        .negotiated_key_exchange_group()
+        .context("the handshake reports no key exchange group")?
+        .name();
+    let suite = tls
+        .negotiated_cipher_suite()
+        .context("the handshake reports no cipher suite")?
+        .suite();
+    Ok(format!("{group:?} {suite:?}"))
+}
+
+/// Connect to the first of `addrs` that answers, since iroh reaches a relay
+/// over any of its addresses (one reachable over IPv4 only, say). One after
+/// the other, each with [`RELAY_TLS_TIMEOUT`] to itself: slower than iroh's
+/// concurrent attempts when an address never answers, and never short of time
+/// for one that does.
+fn connect_any(host: &str, addrs: &[std::net::SocketAddr]) -> Result<std::net::TcpStream> {
+    let mut failures = Vec::new();
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(addr, RELAY_TLS_TIMEOUT) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => failures.push(format!("{addr}: {e}")),
+        }
+    }
+    if failures.is_empty() {
+        bail!("{host} has no address");
+    }
+    bail!("connecting to {host}: {}", failures.join("; "))
 }

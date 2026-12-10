@@ -158,7 +158,7 @@ probe has finished in each address family it tried.
 
 Probing a relay that does not serve it is not free. iroh does not pick a home
 relay until its QAD probes finish, and a probe to a relay with nothing on UDP
-7842 waits out the probe timeout: **3 s on iroh 1.6** (`PROBES_TIMEOUT`,
+7842 waits out the probe timeout: **3 s on iroh 1.7** (`PROBES_TIMEOUT`,
 net_report). When too few replies come back to stop early (none of the relays
 serves QAD, say, or one of two does not and the other replies over IPv4
 alone), or when no IPv6 probe finishes although enough IPv4 replies are in,
@@ -257,7 +257,7 @@ QAD off, gets 10 s. An application that binds an endpoint itself and waits on
 window from `relay::online_timeout`. The default relays serve QAD too, so an
 endpoint on them with IP transports also gets 13 s, at startup as well.
 
-**Known limitation (iroh 1.6).** iroh's queue holds one pending report and
+**Known limitation (iroh 1.7).** iroh's queue holds one pending report and
 keeps only the latest reason for it, so a port-mapping update (or the
 periodic refresh) that lands while a report is running replaces a queued
 relay-map change. The report that then runs is incremental, not full. With
@@ -282,6 +282,7 @@ iroh 1.6.0 narrowed this without closing it (commit
 "give up the home relay when it leaves the relay map"). On iroh 1.5 both
 outcomes of the incremental report kept the endpoint homed on the relay just
 taken out; since 1.6.0 it is offline instead until the same later report.
+iroh 1.7.0 left the net report as it was.
 
 `create_endpoint` returns as soon as the endpoint is online, so on healthy
 relays the probe costs the start nothing: it used to run ahead of the bind and

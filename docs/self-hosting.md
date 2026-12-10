@@ -70,17 +70,48 @@ iroh-relay --dev  # local testing on http://localhost:3340
 
 ## Production relay with TLS
 
-Clients reach a relay only over **TLS 1.3** with an AES-GCM suite and the
-X25519 or ML-KEM-1024 key exchange (see
-[cryptography.md](cryptography.md#tls-requirements-for-https-relays)).
-iroh-relay's own TLS and Cloudflare's edge offer these by default; a proxy in
-front of the relay limited to TLS 1.2, or to P-256 / P-384 key exchange, makes
-every client's startup probe and `/healthz` check fail against a healthy relay.
+Clients reach a relay only over **TLS 1.3** with an AES-GCM suite and a
+post-quantum key exchange, the hybrid X25519MLKEM768 or ML-KEM-1024 (see
+[cryptography.md](cryptography.md#tls-requirements-for-https-relays)). They
+offer no classical key exchange, so there is nothing to fall back to.
+iroh-relay's own TLS offers the hybrid **since 1.7.0**, and Cloudflare's edge
+does by default; an earlier iroh-relay serving its own TLS, or a proxy in
+front of the relay limited to TLS 1.2 or to classical key exchange (X25519,
+P-256, P-384), makes every client's startup probe and `/healthz` check fail
+against a healthy relay.
+
+> [!IMPORTANT]
+> **Upgrade a relay that serves its own TLS to iroh-relay 1.7.0 before the
+> programs move to flexaccess-iroh 0.4.0** (iroh 1.7). A 1.7.0 relay still
+> serves older clients, which offer X25519; a 0.4.0 client does not reach a
+> relay before 1.7.0. A relay behind a Cloudflare Tunnel needs no upgrade for
+> this: the client's TLS ends at Cloudflare's edge.
 
 ```bash
-cargo install iroh-relay --version 1.0.2
+cargo install iroh-relay --version 1.7.0 --features server
 iroh-relay --config-path relay.toml   # -c is the short form; there is no --config
 ```
+
+Check the key exchange a client gets with this repository's e2e harness, which
+makes the handshake on the programs' own TLS provider and verifies the relay's
+certificate and hostname as they do. OpenSSL 3.5 or later, given the groups
+and cipher suites that provider offers, shows the key exchange alone: the
+command below prints the group even when the certificate does not verify.
+
+```bash
+cargo run --example e2e -- relay-tls https://relay.example.com
+# The key exchange only, not the certificate:
+openssl s_client -connect relay.example.com:443 -tls1_3 \
+  -groups MLKEM1024:X25519MLKEM768 \
+  -ciphersuites TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256 </dev/null 2>/dev/null \
+  | grep 'Negotiated TLS1.3 group'      # Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+A relay that fails this check answers `curl` and a browser, which fall back to
+a classical key exchange, while the programs report it at startup as
+`did not come online within 10s: no home relay selected`: the TLS handshake of
+every probe is refused, so the relay never becomes a home relay. `relay-tls`
+then prints `FAILED: TLS handshake: received fatal alert: HandshakeFailure`.
 
 Example `relay.toml`:
 
@@ -174,6 +205,17 @@ cloudflared tunnel run --token <token>
 > [iroh-relay-connection-trace.md](iroh-relay-connection-trace.md) for the full
 > trace.
 
+> **Post-quantum key exchange:** the client's TLS ends at Cloudflare's edge,
+> which speaks X25519MLKEM768, so this setup meets the clients' TLS
+> requirement with any iroh-relay version behind it. The second leg, cloudflared
+> to Cloudflare, prefers the same hybrid and can fall back to P-256; run
+> cloudflared with `--post-quantum` to refuse the fallback
+> (`cloudflared tunnel --post-quantum run …`). The third, cloudflared to the
+> relay, is plain HTTP on the host. Checked on 2026-12-10 with iroh-relay 1.7.0
+> and cloudflared 2026.8.2 behind a quick tunnel, with and without
+> `--post-quantum`: clients settle on X25519MLKEM768 with the edge, and
+> cloudflared logs `Tunnel connection curve preferences: [X25519MLKEM768 …]`.
+
 > **Trade-off:** this routes all relayed traffic through Cloudflare and, because
 > there is no QUIC endpoint, disables QUIC address discovery (one of the signals
 > iroh uses to help peers hole-punch to a direct connection). For a relay whose
@@ -238,10 +280,11 @@ iroh 1.6.0 and iroh-relay 1.6.0 add relay protocol v3, in which a client signs
 the relay's challenge together with the URL it dialed, so that a malicious
 relay cannot replay the signature to another relay. The relay accepts such a
 signature only for a URL in its `relay_urls`. The setting needs iroh-relay
-1.6.0, so upgrade the relay first:
+1.6.0 or later, so upgrade the relay first (to 1.7.0, which a relay serving
+its own TLS needs anyway; see [Production relay with TLS](#production-relay-with-tls)):
 
 ```bash
-cargo install iroh-relay --version 1.6.0 --features server
+cargo install iroh-relay --version 1.7.0 --features server
 ```
 
 ```toml

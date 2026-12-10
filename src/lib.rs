@@ -20,7 +20,9 @@
 //!   the custom relays that status UIs show, made under each relay URL's path
 //!   prefix.
 //! - [`crypto`]: the TLS crypto provider every connection uses: ML-KEM-1024
-//!   required on every connection an endpoint accepts, AES-256-GCM preferred.
+//!   required on every connection an endpoint accepts, the post-quantum hybrid
+//!   X25519MLKEM768 to relays, no classical key exchange, AES-256-GCM
+//!   preferred.
 //! - [`auth`]: the mutual, session-bound ML-DSA-87 authentication transcript
 //!   over the shared [`flexaccess_keys`] format — the server proves its key to
 //!   a client that pinned its fingerprint, then the client proves its own; each
@@ -31,7 +33,7 @@
 //!
 //! # iroh version
 //!
-//! `iroh` is required as a range (`>=1.6.0, <1.7.0`), never an exact pin, so
+//! `iroh` is required as a range (`>=1.7.0, <1.8.0`), never an exact pin, so
 //! each consumer resolves the single `iroh` its own workspace locks and this
 //! crate compiles against that. A consumer on a fork of iroh redirects this
 //! crate's dependency to the fork as well with a `[patch.crates-io]` entry in

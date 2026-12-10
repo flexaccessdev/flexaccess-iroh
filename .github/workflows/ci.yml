@@ -58,13 +58,14 @@ jobs:
   # (which take ~8 minutes by design: a 60 s outage window and a 90 s restore
   # probe relay-only, then another 60 s window with direct paths allowed). The
   # QUIC address discovery suite runs once more at the end against n0's public
-  # relays alone (--n0-only), its only check that QAD answers. See
-  # e2e/README.md.
+  # relays alone (--n0-only), its only check that QAD answers, followed by a
+  # check that n0's relays and DNS server still serve the post-quantum key
+  # exchange an endpoint needs to reach them. See e2e/README.md.
   e2e:
     name: e2e (local relays)
     runs-on: ubuntu-latest
     env:
-      IROH_RELAY_VERSION: "1.6.0"
+      IROH_RELAY_VERSION: "1.7.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -99,3 +100,13 @@ jobs:
       - name: QUIC address discovery (n0 relays)
         if: ${{ !cancelled() }}
         run: ./e2e/run_quic_addr_discovery.sh --n0-only
+      # The crate's provider has no classical key exchange: the default relays
+      # and n0's DNS and pkarr server are reachable only while they serve a
+      # post-quantum one. Depends on n0 like the step above.
+      - name: Relay TLS key exchange (n0 relays and DNS)
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo run --example e2e -- relay-tls
+          https://use1-1.relay.n0.iroh.link https://usw1-1.relay.n0.iroh.link
+          https://euc1-1.relay.n0.iroh.link https://aps1-1.relay.n0.iroh.link
+          https://dns.iroh.link

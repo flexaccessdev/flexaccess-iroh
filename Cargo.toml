@@ -1,6 +1,6 @@
 [package]
 name = "flexaccess-iroh"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "Shared iroh transport layer for FlexAccess applications: relay configuration and probing, endpoint building, in-place home-relay failover, and the endpoint-bound public-key auth transcript"
 license = "MIT"
@@ -25,26 +25,27 @@ base64 = "0.22"
 # consumers see exactly the version this crate signs and verifies with.
 flexaccess-keys = { git = "https://github.com/flexaccessdev/flexaccess-keys", tag = "v0.3.1", default-features = false }
 futures = "0.3"
-# A range, deliberately: every consumer resolves one `iroh` 1.6.x for its own
+# A range, deliberately: every consumer resolves one `iroh` 1.7.x for its own
 # workspace and this crate compiles against it. A consumer on a fork of iroh
 # redirects this dependency too with `[patch.crates-io]` (see README.md).
-# iroh's default features, with the aws-lc-rs TLS backend in place of ring:
-# only aws-lc-rs has the ML-KEM-1024 key exchange `crypto::crypto_provider`
+# iroh's default features, with the aws-lc-rs TLS backend in place of ring
+# (`tls-ring-ml-kem`, which gives ring the hybrid X25519MLKEM768 only): only
+# aws-lc-rs has the ML-KEM-1024 key exchange `crypto::crypto_provider`
 # requires.
-iroh = { version = ">=1.6.0, <1.7.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
+iroh = { version = ">=1.7.0, <1.8.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 log = "0.4"
 # iroh's QUIC stack, only for the type `Connection::handshake_data()` returns:
 # `crypto::is_ml_kem_1024` reads the negotiated key exchange group from it.
 # iroh does not re-export it. The type lives in `noq-proto`, so this `noq`
 # and iroh's must resolve to the same `noq-proto`; otherwise the downcast
 # fails, which the check treats as not ML-KEM.
-noq = { version = "1.6.0", default-features = false, features = ["rustls"] }
+noq = { version = "1.7.0", default-features = false, features = ["rustls"] }
 # `relay-health` only. `rustls-no-provider` is the exact reqwest feature iroh
 # already enables, so this adds no new TLS backend (no openssl); the probe hands
 # reqwest a config on this crate's aws-lc-rs provider and webpki-roots, so the
 # platform verifier is never built into the client.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
-# aws-lc-rs: ML-KEM-1024 (`crypto::crypto_provider`). `prebuilt-nasm`, which
+# aws-lc-rs: ML-KEM-1024 and X25519MLKEM768 (`crypto::crypto_provider`). `prebuilt-nasm`, which
 # this feature enables, builds the Windows MSVC target without a NASM install.
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std"] }
 # `relay-health` only: the status type crosses process boundaries (status
@@ -80,8 +81,11 @@ env_logger = "0.11"
 # The e2e harness only: `unstable-net-report` exposes `Endpoint::net_report`,
 # which it reads to log whether an endpoint's QUIC address discovery answered
 # (`e2e/run_quic_addr_discovery.sh`). Never enabled for consumers.
-iroh = { version = ">=1.6.0, <1.7.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs", "unstable-net-report"] }
+iroh = { version = ">=1.7.0, <1.8.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs", "unstable-net-report"] }
 # Test double for iroh's `Watcher`-based status APIs (the relay failover tests
 # drive a plain `Watchable`); the same crate iroh itself re-exports `Watcher` from.
 n0-watcher = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
+# The e2e harness's `relay-tls` check only: the embedded Mozilla roots iroh
+# verifies a relay's TLS with.
+webpki-roots = "1"
