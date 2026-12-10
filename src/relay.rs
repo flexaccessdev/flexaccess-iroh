@@ -23,7 +23,7 @@ use tokio::time::Instant;
 /// online before that is treated as a relay connectivity failure.
 pub const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long iroh 1.6 waits for its QUIC address discovery (QAD) probes
+/// How long iroh 1.7 waits for its QUIC address discovery (QAD) probes
 /// (`PROBES_TIMEOUT` in its net_report, private to iroh): the longest a net
 /// report holds an endpoint's home relay back on QAD.
 ///
@@ -302,7 +302,7 @@ impl RelayConfig {
     /// On (the default), every relay is in the relay map exactly as iroh has
     /// it, QAD on UDP 7842 at the URL's host included, and iroh does the rest:
     /// a relay whose QAD is down for a while can hold a full net report back
-    /// by up to iroh's own probe timeout (3 s on iroh 1.6), as it does in
+    /// by up to iroh's own probe timeout (3 s on iroh 1.7), as it does in
     /// iroh.
     ///
     /// Off, no relay is probed for QAD at all. For relays that cannot serve

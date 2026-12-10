@@ -66,7 +66,7 @@ fi
 # answers in about one round trip; the wait only bounds the negative cases.
 QAD_WAIT=10
 
-# iroh's QAD probe timeout is 3 s (iroh 1.6): an endpoint start that waited
+# iroh's QAD probe timeout is 3 s (iroh 1.7): an endpoint start that waited
 # it out takes at least this long, and one that did not stays under QUICK_MS.
 WAITED_MS=2500
 QUICK_MS=2000

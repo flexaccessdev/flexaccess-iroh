@@ -20,7 +20,7 @@ documentation, instead of being ported by hand into every repo.
 | `endpoint` | the common endpoint builder and `create_endpoint`, which binds with every relay and returns once the endpoint is online, while the startup probe runs beside it and takes each relay that fails it out of the live relay map (a relay that answers probes but cannot be connected would otherwise be preferred as home relay and keep the endpoint from ever coming online, so every client restarting during such an outage would fail to start) and hands them on for the failover to restore. An endpoint it gives up on, or a relay probe's, is closed with a bounded wait (`close_endpoint`, also for a consumer closing an endpoint on an error exit); a close that outlives the wait, and the probe's own task, keep running and are kept in the caller's `PendingCloses`, which a caller whose runtime ends with its request waits for. `tear_down_runtime` is that wait for a caller that cannot wait without a limit (a session being stopped): it hands the runtime to a thread that runs the teardown on it and keeps it until that is over, and waits for that thread only so long |
 | `relay_failover` | the server-side home-relay failover: after 60 s without a connected home relay, take the wedged relay out of the relay map so the forced net report homes the endpoint on another configured relay, in place; put it back once a probe shows it connectable (likewise for relays left out at startup) |
 | `relay_health` (feature `relay-health`) | the on-demand `/healthz` check of the custom relays that status UIs show: unauthenticated, so it confirms a relay is up rather than that the token is accepted, and made under each relay URL's path prefix, where iroh dials the relay |
-| `crypto` | the TLS crypto provider every connection uses (aws-lc-rs): ML-KEM-1024 required on every connection an endpoint accepts, so on every connection between two endpoints of this crate; classical X25519 on connections it opens when the other side picks it (a relay without ML-KEM, or a peer not built with this crate); AES-256-GCM preferred; HTTPS relays need TLS 1.3 with X25519 or ML-KEM-1024; see [docs/cryptography.md](docs/cryptography.md) |
+| `crypto` | the TLS crypto provider every connection uses (aws-lc-rs): ML-KEM-1024 required on every connection an endpoint accepts, so on every connection between two endpoints of this crate; the post-quantum hybrid X25519MLKEM768 on connections it opens when the other side picks it (a relay, or a peer not built with this crate); no classical key exchange, so a relay or front that speaks neither is not reached; AES-256-GCM preferred; HTTPS relays need TLS 1.3 with X25519MLKEM768 (iroh-relay 1.7.0 or later, or a front such as Cloudflare) or ML-KEM-1024; see [docs/cryptography.md](docs/cryptography.md) |
 | `auth` | the mutual, session-bound ML-DSA-87 auth transcript over the [flexaccess-keys] format: the server proves its key first and the client checks it against a pinned `SHA384:` fingerprint before sending any application data, then the client proves its own, and whether that key is one the server admits is the application's check, against wherever it keeps its keys; each proof signs its connection's TLS exporter output, so it verifies on that connection only and never rests on iroh's Ed25519 endpoint ids; each application passes its own domain-separation context |
 
 Deliberately **not** in it: ALPNs, handshake wire formats, QUIC transport
@@ -49,20 +49,21 @@ release can add a variant.
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.3.1" }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.4.0" }
 # or, with mDNS local-network discovery (compiled out on iOS): every endpoint
 # looks peers up over it, and only one that publishes its address announces itself:
-flexaccess-iroh = { git = "...", tag = "v0.3.1", features = ["mdns"] }
+flexaccess-iroh = { git = "...", tag = "v0.4.0", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.3.1", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.4.0", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies
 with exactly the version this crate does.
 
-The TLS backend is aws-lc-rs, the only rustls backend with ML-KEM: this crate
-turns iroh's default `tls-ring` off and `tls-aws-lc-rs` on, so a consumer
-builds AWS-LC's C code for every target, iOS and Android included. Every
+The TLS backend is aws-lc-rs, the only rustls backend with ML-KEM-1024: this
+crate turns iroh's default `tls-ring-ml-kem` off (ring with the hybrid
+X25519MLKEM768 alone) and `tls-aws-lc-rs` on, so a consumer builds AWS-LC's C
+code for every target, iOS and Android included. Every
 endpoint and TLS client built here is handed this crate's provider
 explicitly, so neither depends on which backend is the process default.
 
@@ -73,8 +74,9 @@ a process-default provider on its own: `rustls::ClientConfig::builder()` and
 dependency that calls them, unless one was installed first. Do one of:
 
 - **Keep one backend.** Depend on iroh with `default-features = false`, listing
-  the features you need with `tls-aws-lc-rs` and without `tls-ring`, and keep
-  rustls' `ring` feature off everywhere else in the graph.
+  the features you need with `tls-aws-lc-rs` and without `tls-ring` or
+  `tls-ring-ml-kem`, and keep rustls' `ring` feature off everywhere else in
+  the graph.
 - **Install a default at startup**, before any TLS is set up:
 
   ```rust
@@ -84,14 +86,16 @@ dependency that calls them, unless one was installed first. Do one of:
   ```
 
   Install rustls' stock aws-lc-rs provider, not
-  `flexaccess_iroh::crypto::crypto_provider()`: that one refuses classical key
-  exchange on every connection it accepts and speaks TLS 1.3 only, which is
-  right for iroh endpoints and wrong for the rest of a process.
+  `flexaccess_iroh::crypto::crypto_provider()`: that one has no classical key
+  exchange, answers ML-KEM-1024 alone on a connection it accepts and speaks
+  TLS 1.3 only, which is right for iroh endpoints and wrong for the rest of a
+  process. (iroh's `tls-aws-lc-rs` turns on rustls' `prefer-post-quantum`, so
+  the stock provider offers X25519MLKEM768 first, then the classical groups.)
 
 ## iroh version policy
 
-This crate requires `iroh` as a **range** — currently `>=1.6.0, <1.7.0` —
-never an exact pin. Cargo resolves one `iroh` 1.6.x per consumer workspace and
+This crate requires `iroh` as a **range** — currently `>=1.7.0, <1.8.0` —
+never an exact pin. Cargo resolves one `iroh` 1.7.x per consumer workspace and
 this crate compiles against whatever that is. The obligation on this side is
 to only use APIs present in the minimum version; CI builds against it.
 
@@ -108,7 +112,7 @@ the consumer's **root** manifest, and depend on the crates.io version:
 
 ```toml
 [dependencies]
-iroh = "1.6.0"
+iroh = "1.7.0"
 
 [patch.crates-io]
 iroh = { git = "https://github.com/<you>/iroh.git", branch = "<fork-branch>" }
