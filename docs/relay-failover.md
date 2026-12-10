@@ -194,7 +194,7 @@ off-LAN:
 Phases C and D exercise this document (the last step of D, the redial, is the
 startup exclusion; it fails without it); Phases A and B are iroh's own behavior
 and the configuration rules. The suite takes about eight minutes and runs in
-the crate's CI on every push.
+the crate's CI, which is dispatched by hand.
 
 ## Where this lives
 
