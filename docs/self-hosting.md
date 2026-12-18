@@ -53,6 +53,28 @@ iroh-relay --dev  # local testing on http://localhost:3340
 > `enable_quic_addr_discovery = true`.
 
 > [!NOTE]
+> **Plain-HTTP relays still work on flexaccess-iroh 0.4.0**, `http://localhost`
+> and `http://127.0.0.1` alike. The post-quantum key exchange that 0.4.0
+> requires (see [below](#production-relay-with-tls)) applies only to a relay
+> reached over TLS; iroh dials an `http://` or `ws://` relay URL without TLS,
+> so nothing about the key exchange applies to it. Checked on 2026-12-17 with
+> a local `iroh-relay --dev` (1.6.0): an endpoint came online on
+> `http://localhost:<port>`, and a relay-only client authenticated and
+> echoed through it. Two limits come with it:
+>
+> - **A relay auth token only on this machine.** Since 0.4.1 a token is
+>   accepted with an `http://` or `ws://` relay URL whose host is a loopback
+>   address or `localhost`, and refused with any other (`relay_auth_token
+>   requires https:// or wss:// relay URLs, or http:// or ws:// ones on this
+>   machine`): iroh sends the token as a header on the relay connection,
+>   readable to anyone on the path without TLS. 0.1.0 to 0.4.0 refused it on
+>   loopback too. See [Relay access token](#relay-access-token).
+> - **No QUIC address discovery.** `--dev` serves none, so an endpoint with
+>   QAD on (the default) waits out iroh's 3 s probe timeout before it comes
+>   online. Turn QAD off for such relays to skip the wait
+>   ([relays-and-address-lookup.md](relays-and-address-lookup.md#quic-address-discovery-on-custom-relays)).
+
+> [!NOTE]
 > **Endpoint-ID allowlisting is usually the wrong tool here.** iroh-relay 1.0.2
 > *does* support `access.allowlist` and `access.denylist` (lists of
 > `EndpointId`s), alongside `access.http` for an external authorization endpoint.
@@ -70,10 +92,13 @@ iroh-relay --dev  # local testing on http://localhost:3340
 
 ## Production relay with TLS
 
-Clients reach a relay only over **TLS 1.3** with an AES-GCM suite and a
-post-quantum key exchange, the hybrid X25519MLKEM768 or ML-KEM-1024 (see
+Clients reach a relay at an `https://` or `wss://` URL only over **TLS 1.3**
+with an AES-GCM suite and a post-quantum key exchange, the hybrid
+X25519MLKEM768 or ML-KEM-1024 (see
 [cryptography.md](cryptography.md#tls-requirements-for-https-relays)). They
-offer no classical key exchange, so there is nothing to fall back to.
+offer no classical key exchange, so there is nothing to fall back to. A
+plain-HTTP relay has no TLS and none of this applies to it (see
+[Quick start](#quick-start-local-relay)).
 iroh-relay's own TLS offers the hybrid **since 1.7.0**, and Cloudflare's edge
 does by default; an earlier iroh-relay serving its own TLS, or a proxy in
 front of the relay limited to TLS 1.2 or to classical key exchange (X25519,
@@ -258,10 +283,36 @@ drop the old one.
 Then configure the same token on **both** sides of every program. It is only
 ever accepted alongside custom relay URLs — supplying it without them is a hard
 configuration error in all three programs. So is supplying it with a relay URL
-that is dialed without TLS (`http://` or `ws://`): the token is a header on the
-relay connection, and without TLS anyone on the path reads it. A relay with a
-token is reached at an `https://` URL (its own TLS, or the proxy or tunnel in
-front of it), so a local `iroh-relay --dev` on plain HTTP is used without one.
+that is dialed without TLS (`http://` or `ws://`) across a network: the token
+is a header on the relay connection, and without TLS anyone on the path reads
+it. A relay with a token is reached over the network at an `https://` URL (its
+own TLS, or the proxy or tunnel in front of it).
+
+The exception, since flexaccess-iroh 0.4.1, is a relay on the same machine: an
+`http://` or `ws://` URL whose host is a loopback address (`127.0.0.0/8`,
+`::1`) or `localhost` takes a token, since that connection never leaves the
+host (iroh's default resolver answers `localhost` with loopback itself,
+whatever DNS says). This is
+what lets a program's server run beside a relay behind a Cloudflare Tunnel,
+which serves plain HTTP on the host: the server dials
+`http://localhost:3340`, the clients dial `https://relay.example.com` through
+the tunnel, and both send the same token. Three things to keep in mind:
+
+- **No HTTP proxy on that endpoint.** iroh sends a loopback relay connection
+  through an HTTP proxy set on the endpoint (`proxy_url` or `proxy_from_env`
+  on its builder) as well, and the proxy then reads the token in the clear.
+  None of the three programs sets one.
+- **No custom DNS resolver on that endpoint, for `localhost`.** A resolver
+  set with `dns_resolver` on the endpoint's builder resolves the relay host
+  in place of iroh's default one, and may answer `localhost` with an address
+  off the machine, where the token goes in the clear. A loopback IP address
+  (`http://127.0.0.1:3340`) is not resolved at all. None of the three
+  programs sets a resolver.
+- **List both URLs in the relay's `relay_urls`** once it has the list (see
+  [Relay URLs](#relay-urls-relay_urls-iroh-relay-160-and-later)):
+  a relay behind a tunnel checks the URL each client dialed, so
+  `relay_urls = ["https://relay.example.com/", "http://localhost:3340/"]`.
+  `localhost` and `127.0.0.1` are different entries.
 
 | Repo | Config key | CLI | Env |
 |---|---|---|---|

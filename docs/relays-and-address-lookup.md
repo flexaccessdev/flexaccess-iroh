@@ -132,14 +132,29 @@ receive one and the feature is inert in default mode. Blank/whitespace-only
 tokens normalize to "no token" rather than erroring. Server and clients sharing a
 private relay must configure the same token.
 
-It is also **never sent without TLS**. iroh dials an `http://` or `ws://` relay
-URL without TLS, where the header would be readable by anyone on the path, so
-`RelayConfig::from_urls_with_token` rejects a token together with such a URL,
-and with any other URL that is not `https://` or `wss://` (a mistyped scheme,
-say): a relay takes a token only at an `https://` or `wss://` URL. Without a token a
-plain-HTTP relay URL is accepted, as for a local `iroh-relay --dev` and the
-e2e suites: the relay connection then carries no secret, and peer traffic is
-end-to-end encrypted either way. The rule holds for every `RelayConfig`: the
+It is also **never sent unencrypted off the machine**. iroh dials an
+`http://` or `ws://` relay URL without TLS, where the header would be readable
+by anyone on the path, so `RelayConfig::from_urls_with_token` rejects a token
+together with such a URL unless the relay is on this machine: a loopback
+address (`127.0.0.0/8`, `::1`) or `localhost`, which iroh's default resolver
+always answers with loopback. It rejects a token with any other URL that is not
+`https://` or `wss://` (a mistyped scheme, say). So a relay reached over a
+network takes a token only at an `https://` or `wss://` URL, while a server on
+the relay's own machine can dial it at `http://localhost:<port>` with the same
+token its clients send through TLS, as beside a relay behind a Cloudflare
+Tunnel ([self-hosting.md](self-hosting.md#relay-access-token)). The loopback
+exception holds while the endpoint dials the relay directly: iroh sends even a
+loopback relay connection through an HTTP proxy set on the endpoint builder
+(`proxy_url`, `proxy_from_env`), and the proxy reads the token, so an
+application that sets one keeps its token to `https://` relays. And a custom
+DNS resolver set with the builder's `dns_resolver` resolves `localhost` in
+place of the default one, and may answer it with an address off the machine,
+so an application that sets one names a loopback relay by IP address
+(`http://127.0.0.1:<port>`), which is never resolved. 0.1.0 to
+0.4.0 had no loopback exception; 0.4.1 restored it. Without a token a
+plain-HTTP relay URL is accepted anywhere, as for a local `iroh-relay --dev`
+and the e2e suites: the relay connection then carries no secret, and peer
+traffic is end-to-end encrypted either way. The rule holds for every `RelayConfig`: the
 custom relays and their token are private to it (`relay::CustomRelays`), made
 only by its constructors and not changeable afterwards. And the token goes to
 the configured relays only: the failover takes out, and probes for
