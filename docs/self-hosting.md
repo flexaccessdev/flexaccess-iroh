@@ -291,16 +291,23 @@ own TLS, or the proxy or tunnel in front of it).
 The exception, since flexaccess-iroh 0.4.1, is a relay on the same machine: an
 `http://` or `ws://` URL whose host is a loopback address (`127.0.0.0/8`,
 `::1`) or `localhost` takes a token, since that connection never leaves the
-host (iroh resolves `localhost` to loopback itself, whatever DNS says). This is
+host (iroh's default resolver answers `localhost` with loopback itself,
+whatever DNS says). This is
 what lets a program's server run beside a relay behind a Cloudflare Tunnel,
 which serves plain HTTP on the host: the server dials
 `http://localhost:3340`, the clients dial `https://relay.example.com` through
-the tunnel, and both send the same token. Two things to keep in mind:
+the tunnel, and both send the same token. Three things to keep in mind:
 
 - **No HTTP proxy on that endpoint.** iroh sends a loopback relay connection
   through an HTTP proxy set on the endpoint (`proxy_url` or `proxy_from_env`
   on its builder) as well, and the proxy then reads the token in the clear.
   None of the three programs sets one.
+- **No custom DNS resolver on that endpoint, for `localhost`.** A resolver
+  set with `dns_resolver` on the endpoint's builder resolves the relay host
+  in place of iroh's default one, and may answer `localhost` with an address
+  off the machine, where the token goes in the clear. A loopback IP address
+  (`http://127.0.0.1:3340`) is not resolved at all. None of the three
+  programs sets a resolver.
 - **List both URLs in the relay's `relay_urls`** once it has the list (see
   [Relay URLs](#relay-urls-relay_urls-iroh-relay-160-and-later)):
   a relay behind a tunnel checks the URL each client dialed, so

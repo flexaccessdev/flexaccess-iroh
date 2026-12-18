@@ -240,7 +240,12 @@ impl RelayConfig {
     /// relay connection through an HTTP proxy set on the endpoint builder
     /// (`proxy_url`, `proxy_from_env`) as well, and the proxy then reads the
     /// token, so an application that sets one keeps a token to `https://`
-    /// relays. Any other scheme (a typo, say) is not a relay URL scheme at
+    /// relays. And `localhost` is loopback only as iroh's default DNS
+    /// resolver has it: a custom resolver set with the builder's
+    /// `dns_resolver` resolves the relay host in its place, and may send
+    /// `localhost` elsewhere, so an application that sets one names a
+    /// loopback relay by IP address, which is never resolved. Any other
+    /// scheme (a typo, say) is not a relay URL scheme at
     /// all, and is refused here rather than left to connection setup.
     /// Without a token, a plain-HTTP relay URL is accepted anywhere: the
     /// relay connection then carries no secret, and peer traffic is
