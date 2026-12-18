@@ -12,6 +12,7 @@ use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl, Watcher};
 use log::{info, warn};
 use std::fmt;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -115,7 +116,8 @@ pub enum RelayConfig {
 /// The custom relay set of a [`RelayConfig::Custom`]. Its fields are private
 /// to this module: only [`RelayConfig`]'s constructors make one, so the
 /// relays are never empty, and a token is only ever paired with `https://`
-/// or `wss://` relay URLs, which iroh dials over TLS.
+/// or `wss://` relay URLs, which iroh dials over TLS, or with `http://` or
+/// `ws://` ones on this machine (see [`RelayConfig::from_urls_with_token`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct CustomRelays {
     urls: Vec<RelayUrl>,
@@ -172,7 +174,8 @@ pub enum RelayConfigError {
     #[non_exhaustive]
     InvalidUrl { url: String, reason: String },
     /// A relay auth token with the relay `url`, which is neither `https://`
-    /// nor `wss://`: the token is sent only over TLS.
+    /// nor `wss://`, nor an `http://` or `ws://` relay on this machine: the
+    /// token is sent only over TLS, or to a loopback relay.
     #[non_exhaustive]
     TokenWithoutTls { url: RelayUrl },
     /// The QUIC address discovery setting with no custom relay URLs: the
@@ -190,9 +193,10 @@ impl fmt::Display for RelayConfigError {
             Self::InvalidUrl { url, reason } => write!(f, "Invalid relay URL: {url}: {reason}"),
             Self::TokenWithoutTls { url } => write!(
                 f,
-                "relay_auth_token requires https:// or wss:// relay URLs, and {url} is neither: \
-                 the token is sent only over TLS (a relay reached over http:// or ws:// would \
-                 get it in the clear)"
+                "relay_auth_token requires https:// or wss:// relay URLs, or http:// or ws:// \
+                 ones on this machine (a loopback address or localhost), and {url} is neither: \
+                 the token is sent only over TLS or to a loopback relay (a relay reached over \
+                 http:// or ws:// across a network would get it in the clear)"
             ),
             Self::QuicAddrDiscoveryWithoutCustomRelays => f.write_str(
                 "the QUIC address discovery setting requires custom relay_urls; the default \
@@ -226,14 +230,21 @@ impl RelayConfig {
     /// relay URLs is a hard error, since the default iroh relays never take a
     /// token. This surfaces the misconfiguration before the endpoint starts.
     ///
-    /// So is a token with a relay URL that is not `https://` or `wss://`.
-    /// iroh dials `http://` and `ws://` without TLS, and the token rides the
-    /// WebSocket upgrade as a header, so there anyone on the path would read
-    /// it; any other scheme (a typo, say) is not a relay URL scheme at all,
-    /// and is refused here rather than left to connection setup. Without a
-    /// token, a plain-HTTP relay URL is accepted: the relay connection then
-    /// carries no secret, and peer traffic is encrypted end to end either
-    /// way.
+    /// So is a token with a relay URL that is not `https://` or `wss://`,
+    /// unless it is an `http://` or `ws://` relay on this machine: a loopback
+    /// IP address (`127.0.0.0/8`, `::1`) or `localhost`. iroh dials `http://`
+    /// and `ws://` without TLS, and the token rides the WebSocket upgrade as a
+    /// header, so across a network anyone on the path would read it; to a
+    /// loopback relay the connection never leaves the host. That holds only
+    /// while the endpoint dials the relay directly: iroh sends a loopback
+    /// relay connection through an HTTP proxy set on the endpoint builder
+    /// (`proxy_url`, `proxy_from_env`) as well, and the proxy then reads the
+    /// token, so an application that sets one keeps a token to `https://`
+    /// relays. Any other scheme (a typo, say) is not a relay URL scheme at
+    /// all, and is refused here rather than left to connection setup.
+    /// Without a token, a plain-HTTP relay URL is accepted anywhere: the
+    /// relay connection then carries no secret, and peer traffic is
+    /// encrypted end to end either way.
     pub fn from_urls_with_token(
         urls: &[String],
         auth_token: Option<String>,
@@ -410,11 +421,37 @@ impl RelayConfig {
     }
 }
 
-/// Whether `url` may carry the relay auth token: only the two relay URL
-/// schemes that mean TLS. An allowlist, so that any other scheme is refused
-/// whatever iroh would make of it.
+/// Whether `url` may carry the relay auth token: the two relay URL schemes
+/// that mean TLS, or the two plain ones for a relay on this machine. An
+/// allowlist, so that any other scheme is refused whatever iroh would make of
+/// it.
 fn takes_a_token(url: &RelayUrl) -> bool {
-    matches!(url.scheme(), "https" | "wss")
+    match url.scheme() {
+        "https" | "wss" => true,
+        "http" | "ws" => is_on_this_machine(url),
+        _ => false,
+    }
+}
+
+/// Whether `url` names a relay on this machine: a loopback IP address, or
+/// `localhost` (which RFC 6761 reserves for loopback). A connection there
+/// never leaves the host, so nothing on a network path can read it.
+fn is_on_this_machine(url: &RelayUrl) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // An IPv6 host is written in brackets.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host
+            .strip_suffix('.')
+            .unwrap_or(host)
+            .eq_ignore_ascii_case("localhost"),
+    }
 }
 
 /// The relay-map entry for one custom relay: `auth_token` (when set) on it,
@@ -1234,11 +1271,12 @@ mod tests {
         assert_eq!(cfg.relay_auth_token(), None);
     }
 
-    /// A token never goes out unencrypted: with one, every relay URL must be
-    /// `https://` or `wss://`, wherever the relay is. A plain-HTTP one is
-    /// refused, and so is any other scheme.
+    /// A token never goes out unencrypted across a network: with one, every
+    /// relay URL must be `https://` or `wss://`, unless the relay is on this
+    /// machine. A plain-HTTP one anywhere else is refused, and so is any
+    /// other scheme.
     #[test]
-    fn a_token_requires_https_or_wss_relay_urls() {
+    fn a_token_requires_tls_off_this_machine() {
         let with_token = |urls: &[&str]| {
             let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
             RelayConfig::from_urls_with_token(&urls, Some("secret".to_string()))
@@ -1247,10 +1285,15 @@ mod tests {
             "http://relay.example.com",
             "ws://relay.example.com:3340/prefix/",
             "http://192.0.2.7:3340",
-            "http://127.0.0.1:3340",
-            "http://localhost:3340",
-            // A typo is not an encrypted URL either.
+            "http://[2001:db8::7]:3340",
+            "http://0.0.0.0:3340",
+            "http://[::]:3340",
+            // Not this machine, whatever it is called.
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            // A typo is not an encrypted URL either, loopback or not.
             "htps://relay.example.com",
+            "htp://127.0.0.1:3340",
         ] {
             let err = with_token(&[plaintext]).expect_err(plaintext);
             let err = err.to_string();
@@ -1259,21 +1302,38 @@ mod tests {
                 "unexpected error for {plaintext}: {err}"
             );
             assert!(!err.contains("secret"), "token leaked in the error: {err}");
-            // One such relay among encrypted ones is refused all the same,
+            // One such relay among accepted ones is refused all the same,
             // and named.
-            let err = with_token(&[RELAY, plaintext]).expect_err(plaintext);
+            let err =
+                with_token(&[RELAY, "http://127.0.0.1:3340", plaintext]).expect_err(plaintext);
             let named: RelayUrl = plaintext.parse().unwrap();
             assert!(
                 err.to_string().contains(named.as_str()),
                 "unexpected error for {plaintext}: {err}"
             );
         }
-        for encrypted in ["https://relay.example.com", "wss://relay.example.com"] {
-            let cfg = with_token(&[encrypted]).expect(encrypted);
+        for accepted in [
+            "https://relay.example.com",
+            "wss://relay.example.com",
+            // On this machine: a loopback address or localhost.
+            "http://127.0.0.1:3340",
+            "http://127.1.2.3:3340",
+            "ws://127.0.0.1:3340/prefix/",
+            "http://[::1]:3340",
+            "http://localhost:3340",
+            "http://LocalHost.:3340",
+            "ws://localhost",
+        ] {
+            let cfg = with_token(&[accepted]).expect(accepted);
             assert_eq!(cfg.relay_auth_token(), Some("secret"));
         }
-        // No token, nothing to protect: plain HTTP is accepted, and a blank
-        // token is no token.
+        // The setup this serves: the server on the relay's machine dials it
+        // over loopback, and clients elsewhere reach it over TLS (its own, or
+        // a tunnel's), all with the same token.
+        let cfg = with_token(&["http://localhost:3340", RELAY]).expect("mixed");
+        assert_eq!(cfg.custom_urls().len(), 2);
+        // No token, nothing to protect: plain HTTP is accepted anywhere, and
+        // a blank token is no token.
         let plaintext = ["http://relay.example.com".to_string()];
         RelayConfig::from_urls(&plaintext).expect("no token");
         let blank = RelayConfig::from_urls_with_token(&plaintext, Some("  ".to_string()))
@@ -1283,6 +1343,12 @@ mod tests {
             RelayConfig::from_settings(&plaintext, Some("secret".to_string()), None).is_err(),
             "the settings constructor has the same rule"
         );
+        RelayConfig::from_settings(
+            &["http://127.0.0.1:3340".to_string()],
+            Some("secret".to_string()),
+            None,
+        )
+        .expect("the settings constructor has the same exception");
     }
 
     #[test]

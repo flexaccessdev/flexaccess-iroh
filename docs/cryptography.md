@@ -184,11 +184,13 @@ mistyped one where it is read; it is no part of the authentication.
   classical certificates.** It carries no peer data, but it does carry
   metadata — which endpoint ids use which relay — and, for custom relays with
   a token, the shared relay bearer token, sent as `Authorization: Bearer` on
-  the WebSocket upgrade (never without TLS: `relay::RelayConfig` refuses a
-  token with any relay URL but an `https://` or `wss://` one, and can hold no
-  such pairing, its custom relays being private to it). The key exchange is
-  X25519MLKEM768, so a recorded connection does not give the token up to a
-  later break of X25519; it is not ML-KEM-1024, because no relay speaks that.
+  the WebSocket upgrade (never without TLS, except to a relay on the same
+  machine: `relay::RelayConfig` refuses a token with any relay URL but an
+  `https://` or `wss://` one, or an `http://` or `ws://` one at a loopback
+  address or `localhost`, and can hold no other pairing, its custom relays
+  being private to it). The key exchange is X25519MLKEM768, so a recorded
+  connection does not give the token up to a later break of X25519; it is not
+  ML-KEM-1024, because no relay speaks that.
   The certificates are classical, so an attacker with a quantum computer at
   connection time could pose as a relay and receive the token; rotating the
   token limits how long that is worth. Closing both needs relays that speak
@@ -209,8 +211,13 @@ relay reached over HTTPS — iroh-relay's own TLS, or a proxy or CDN in front of
 it — must offer TLS 1.3, one of those suites, and X25519MLKEM768 or
 ML-KEM-1024. A frontend limited to TLS 1.2, or to classical key exchange
 (X25519, P-256, P-384), refuses the handshake, so the startup probe and the
-`relay-health` check fail against an otherwise healthy relay. These meet the
-requirements as configured by default:
+`relay-health` check fail against an otherwise healthy relay. A relay at an
+`http://` or `ws://` URL is dialed without TLS, so none of this applies to it:
+a plain-HTTP relay, such as a local `iroh-relay --dev`, still works. It takes
+a relay auth token only on the same machine, at a loopback address or
+`localhost` (see
+[relays-and-address-lookup.md](relays-and-address-lookup.md#optional-shared-relay-token)).
+These meet the requirements as configured by default:
 
 - **`iroh-relay` 1.7.0 and later** serving its own TLS, QUIC address discovery
   included. An earlier `iroh-relay` serving its own TLS speaks classical key
