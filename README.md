@@ -170,15 +170,16 @@ moving to a new `iroh` minor range is a minor release (see
 
 ## Design notes and operating guides
 
-[`docs/`](docs/README.md) holds the design of this layer and the guides for
-operating it:
+[`docs/`](docs/README.md) holds the design of this layer. The guides for using
+it are on the website: [Relays](https://flexaccess.dev/relays) and
+[Self-host a relay](https://flexaccess.dev/relays/self-hosting).
 
 | Document | What it covers |
 |---|---|
 | [relays-and-address-lookup.md](docs/relays-and-address-lookup.md) | default vs custom relays, how that choice also decides n0 internet discovery, relay hints, the relay auth token, the startup probe, relay-only mode — start here |
 | [relay-failover.md](docs/relay-failover.md) | how a custom-relay server stays reachable when its home relay stops working, and the e2e suite that proves it |
 | [nat-traversal-and-transport.md](docs/nat-traversal-and-transport.md) | what the programs get from `iroh::Endpoint`: hole punching, relay fallback, NAT types, the QUIC/TLS 1.3 stack, performance |
-| [self-hosting.md](docs/self-hosting.md) | running your own iroh relay, from local dev to production, and verifying it |
+| [self-hosting.md](docs/self-hosting.md) | development notes on self-hosting a relay: the checks that need a checkout, and the measurements behind [the website's guide](https://flexaccess.dev/relays/self-hosting) |
 | [relay-discovery-findings.md](docs/relay-discovery-findings.md) | the analysis behind tying internet discovery to the relay mode |
 | [iroh-relay-connection-trace.md](docs/iroh-relay-connection-trace.md) | what happens on `endpoint.online()`, and troubleshooting a relay by hand |
 
