@@ -5,6 +5,10 @@ important shared decision across [tunnel-rs], [ezvpn], and [flextunnel], and
 one implementation serves all three: the `relay` and `endpoint` modules of
 [`flexaccess-iroh`](../README.md).
 
+This is the design. What it means for someone running ezvpn or flextunnel,
+with each tool's settings, is on the website:
+[Relays](https://flexaccess.dev/relays).
+
 The default-vs-custom distinction is resolved **once**, at config time, into a
 `RelayConfig` enum — `Default` vs `Custom` — and it selects **both** which relay
 map iroh uses **and** whether iroh internet discovery (n0 pkarr publish + DNS

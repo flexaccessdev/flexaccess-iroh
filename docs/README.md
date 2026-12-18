@@ -1,6 +1,9 @@
-# Shared iroh transport: design notes and operating guides
+# Shared iroh transport: design notes
 
-Design notes and operational guides for the iroh-based programs in this org.
+Design notes for the iroh-based programs in this org. The guides for using
+relays with ezvpn and flextunnel are on the website:
+[Relays](https://flexaccess.dev/relays) and
+[Self-host a relay](https://flexaccess.dev/relays/self-hosting).
 These three ship different products but share one transport foundation — iroh
 endpoints, relays, address lookup, and NAT traversal — so that layer is
 documented once, here, next to the crate that implements it, instead of
@@ -62,9 +65,10 @@ crate's `iroh` to that fork with `[patch.crates-io]` so the graph holds one
   NAT type (including symmetric NAT, and why Kubernetes networking depends on the
   CNI rather than on Kubernetes itself), the QUIC/TLS 1.3 encryption stack, and
   performance characteristics.
-- **[self-hosting.md](self-hosting.md)** — running your own iroh relay: local
-  dev, production with TLS, the single-port Cloudflare Tunnel setup, relay access
-  tokens, and how to verify a relay end to end.
+- **[self-hosting.md](self-hosting.md)** — development notes on self-hosting a
+  relay: the checks that need a checkout of this crate or of tunnel-rs, and the
+  measurements behind the website's
+  [Self-host a relay](https://flexaccess.dev/relays/self-hosting) guide.
 - **[relay-discovery-findings.md](relay-discovery-findings.md)** — the analysis
   (against iroh 1.0.2 internals) behind making internet discovery
   non-configurable and tying it to the relay mode.
