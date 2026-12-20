@@ -191,6 +191,9 @@ impl Monitor {
             if state.users == 0 {
                 break;
             }
+            // Kept even when the last lookup closed and another opened during
+            // the check: the result is then older than that lookup by at most
+            // one check, a bind and a send, as current as any.
             let before = state.status.replace(status.clone());
             if before.as_ref() != Some(&status) {
                 drop(state);
