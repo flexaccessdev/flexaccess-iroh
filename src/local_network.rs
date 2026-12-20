@@ -46,8 +46,10 @@ const MDNS_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251)
 /// A DNS message header with no question, answer or record in it.
 const EMPTY_MDNS_MESSAGE: [u8; 12] = [0; 12];
 
-/// What the latest check found.
+/// What the latest check found. `#[non_exhaustive]`: a later release may add
+/// a variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LocalNetworkStatus {
     /// A packet to the IPv4 mDNS group went out.
     Reachable,
