@@ -19,6 +19,10 @@
 //! - `relay_health` (feature `relay-health`): the on-demand `/healthz` check of
 //!   the custom relays that status UIs show, made under each relay URL's path
 //!   prefix.
+//! - `local_network` (feature `mdns`, not on iOS): whether this process can
+//!   send on its local network while an endpoint with the mDNS lookup is
+//!   open — Local Network access turned off on macOS, say — logged once per
+//!   change and kept for status views.
 //! - [`crypto`]: the TLS crypto provider every connection uses: ML-KEM-1024
 //!   required on every connection an endpoint accepts, the post-quantum hybrid
 //!   X25519MLKEM768 to relays, no classical key exchange, AES-256-GCM
@@ -42,6 +46,8 @@
 pub mod auth;
 pub mod crypto;
 pub mod endpoint;
+#[cfg(all(feature = "mdns", not(target_os = "ios")))]
+pub mod local_network;
 pub mod relay;
 pub mod relay_failover;
 #[cfg(feature = "relay-health")]

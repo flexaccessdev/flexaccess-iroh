@@ -121,6 +121,38 @@ dialer finds over mDNS is an address and nothing more; the connection to it is
 the same authenticated session as any other (see
 [cryptography.md](cryptography.md)).
 
+### When mDNS cannot send (macOS Local Network access)
+
+macOS lets an app reach its local network only once the user allows it, under
+System Settings > Privacy & Security > Local Network (a command run in a
+terminal has the terminal app's access). Without it every mDNS send fails with
+"No route to host", and so does every connection to an address on the local
+network: peers on it are neither discovered nor reached directly, while the
+relays and direct paths to addresses beyond it still work. `swarm-discovery`,
+the crate under iroh's mDNS lookup, logs each failed send as a warning, every
+few seconds for as long as the endpoint is open, without saying why.
+
+So while an endpoint with the mDNS lookup is open, the crate's
+`local_network` module checks every 30 s, on one thread for the whole process,
+whether a packet to the IPv4 mDNS group (`224.0.0.251:5353`) goes out. The
+packet is a DNS header with no question in it, which a responder has nothing
+to answer. The result is one of:
+
+| `LocalNetworkStatus` | When |
+|---|---|
+| `Reachable` | the packet went out |
+| `AccessDenied` | macOS refused it with `EHOSTUNREACH` while the routing table has a route beyond the local network: Local Network access is off |
+| `Unreachable(error)` | any other failure, `EHOSTUNREACH` with no route at all (no network) included |
+
+A change is logged once (`AccessDenied` as a warning, the others at info; a
+network reachable from the start is not logged), and
+`local_network_status()` returns the latest result for a status view, or
+`None` while no such endpoint is open. The check is IPv4 only: a host with no
+IPv6 route fails every send to the IPv6 group `ff02::fb` with the same "No
+route to host" whatever its Local Network access, which would read as a
+denial. An application quiets `swarm-discovery`'s own lines with the log
+directive `swarm_discovery::socket=error`.
+
 ## Optional shared relay token
 
 A private relay deployment can require a shared bearer token (iroh-relay's
