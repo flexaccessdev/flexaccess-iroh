@@ -160,7 +160,8 @@ impl Monitor {
     }
 
     /// Keep the thread running, starting it if it is not, until the guard
-    /// goes.
+    /// goes. Nothing is logged under the lock, here or on the thread: a
+    /// logger may read [`local_network_status`] itself.
     fn acquire(&'static self) -> MonitorGuard {
         let mut state = self.lock();
         state.users += 1;
@@ -170,7 +171,10 @@ impl Monitor {
                 .spawn(|| self.run_checks());
             match spawned {
                 Ok(_) => state.running = true,
-                Err(error) => warn!("Could not start the local network check: {error}"),
+                Err(error) => {
+                    drop(state);
+                    warn!("Could not start the local network check: {error}");
+                }
             }
         }
         MonitorGuard(self)
@@ -185,13 +189,20 @@ impl Monitor {
             if state.users == 0 {
                 break;
             }
-            if state.status.as_ref() != Some(&status) {
-                log_change(state.status.as_ref(), &status);
-                state.status = Some(status);
+            let before = state.status.replace(status.clone());
+            if before.as_ref() != Some(&status) {
+                drop(state);
+                log_change(before.as_ref(), &status);
+                state = self.lock();
             }
+            // Until the interval is over, or the last lookup has gone and
+            // cleared the status: then the thread ends, or checks afresh for
+            // a lookup opened since.
             state = self
                 .wake
-                .wait_timeout_while(state, CHECK_INTERVAL, |state| state.users > 0)
+                .wait_timeout_while(state, CHECK_INTERVAL, |state| {
+                    state.users > 0 && state.status.is_some()
+                })
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
         }
@@ -214,6 +225,8 @@ impl Drop for MonitorGuard {
         let mut state = self.0.lock();
         state.users -= 1;
         if state.users == 0 {
+            // No endpoint is open: what was found no longer holds.
+            state.status = None;
             self.0.wake.notify_all();
         }
     }
@@ -323,6 +336,12 @@ mod tests {
         drop(first);
         assert!(MONITOR.status().is_some(), "one lookup is still open");
         drop(second);
+        assert_eq!(MONITOR.status(), None, "no lookup is open");
+        // Reopened at once, before the thread has ended or waited out its
+        // interval: it checks afresh.
+        let third = MONITOR.acquire();
+        wait_for(&|| MONITOR.status().is_some(), "no fresh check ran");
+        drop(third);
         wait_for(&|| !MONITOR.lock().running, "the thread kept running");
         assert_eq!(MONITOR.status(), None);
     }

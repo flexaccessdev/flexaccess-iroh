@@ -367,9 +367,9 @@ pub struct EndpointOptions {
 /// one with [`EndpointOptions::publish_address`] set announces itself on it.
 /// An mDNS announcement carries the endpoint id, its direct addresses and its
 /// home relay URL, unauthenticated and to everyone on the local network.
-/// While the endpoint is open, [`crate::local_network`] checks whether this
-/// process can send on the local network and reports a change in the log and
-/// to [`crate::local_network::local_network_status`].
+/// While the endpoint is open, `local_network` checks whether this process
+/// can send on the local network and reports a change in the log and to
+/// `local_network::local_network_status`.
 ///
 /// [`EndpointOptions::relay_only`] overrides all of that: the IP transports
 /// are cleared and no address lookup at all is added, so the endpoint
