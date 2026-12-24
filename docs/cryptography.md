@@ -143,8 +143,8 @@ Neither weakens the transcript:
 What 0-RTT would break is the order, and that is the application's to keep:
 a client that dialed with `Connecting::into_0rtt` would send its early data
 before it had seen the server's proof, to whoever answered. A client of this
-transcript dials with a plain `Endpoint::connect`; none of the three programs
-uses 0-RTT. [`auth`](../src/auth.rs) says the same to applications.
+transcript dials with a plain `Endpoint::connect` and does not use 0-RTT.
+[`auth`](../src/auth.rs) says the same to applications.
 
 ### What the server gives before it knows the client
 
@@ -221,7 +221,7 @@ These meet the requirements as configured by default:
 
 - **`iroh-relay` 1.7.0 and later** serving its own TLS, QUIC address discovery
   included. An earlier `iroh-relay` serving its own TLS speaks classical key
-  exchange only and is not reached: upgrade the relay before the programs.
+  exchange only and is not reached: upgrade the relay before the applications.
 - **Cloudflare's edge**, so a relay behind a Cloudflare Tunnel, whatever
   `iroh-relay` version runs behind it: the endpoint's TLS ends at the edge.
 - **n0's public relays** and n0's DNS and pkarr server.

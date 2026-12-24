@@ -1,20 +1,19 @@
 # Self-hosting a relay: development notes
 
-The guide to running an iroh relay for ezvpn and flextunnel is on the website:
+The guide to running an iroh relay is on the website:
 **[Self-host a relay](https://flexaccess.dev/relays/self-hosting)** — a local
 relay for testing, a relay with its own TLS, a relay behind a Cloudflare
 Tunnel, the relay access token, the relay's own `relay_urls`, and checking a
-relay with `curl` and `openssl`. How the tools use relays, and their settings,
-are on [Relays](https://flexaccess.dev/relays).
+relay with `curl` and `openssl`. How relays are used, and the settings for
+them, are on [Relays](https://flexaccess.dev/relays).
 
 This page keeps what the website does not: the checks that need a checkout of
-this crate or of [tunnel-rs], and the measurements behind the guide. It
-applies to [tunnel-rs], [ezvpn], and [flextunnel] alike; the relay design is in
+this crate, and the measurements behind the guide. The relay design is in
 [relays-and-address-lookup.md](relays-and-address-lookup.md).
 
 ## Production relay with TLS
 
-The programs reach an `https://` or `wss://` relay only over TLS 1.3 with an
+Endpoints reach an `https://` or `wss://` relay only over TLS 1.3 with an
 AES-GCM suite and a post-quantum key exchange, X25519MLKEM768 or ML-KEM-1024
 (see [cryptography.md](cryptography.md#tls-requirements-for-https-relays)).
 iroh-relay's own TLS offers the hybrid since 1.7.0; Cloudflare's edge does by
@@ -22,15 +21,15 @@ default. The website shows the setup and an `openssl s_client` check of the
 key exchange:
 [Post-quantum TLS](https://flexaccess.dev/relays/self-hosting#post-quantum-tls).
 
-This crate's e2e harness makes the handshake on the programs' own TLS
-provider and verifies the relay's certificate and hostname as they do:
+This crate's e2e harness makes the handshake on the crate's own TLS
+provider and verifies the relay's certificate and hostname as an endpoint does:
 
 ```bash
 cargo run --example e2e -- relay-tls https://relay.example.com
 ```
 
 A relay that fails it answers `curl` and a browser, which fall back to a
-classical key exchange, while the programs report it at startup as
+classical key exchange, while an endpoint reports it at startup as
 `did not come online within 10s: no home relay selected`; `relay-tls` prints
 `FAILED: TLS handshake: received fatal alert: HandshakeFailure`.
 
@@ -45,7 +44,7 @@ cloudflared logs `Tunnel connection curve preferences: [X25519MLKEM768 …]`.
 The website covers generating the token, the relay's `access.shared_token` and
 `IROH_RELAY_ACCESS_TOKEN`, and rotation:
 [Relay access token](https://flexaccess.dev/relays/self-hosting#relay-access-token).
-The rules on the programs' side — custom relays only, `https://` or `wss://`
+The rules on the endpoint's side — custom relays only, `https://` or `wss://`
 across a network, `http://` or `ws://` only at a loopback address or
 `localhost` — are in
 [relays-and-address-lookup.md](relays-and-address-lookup.md#optional-shared-relay-token).
@@ -55,18 +54,11 @@ The loopback exception holds while the endpoint dials the relay itself:
 - **No HTTP proxy on that endpoint.** iroh sends a loopback relay connection
   through an HTTP proxy set on the endpoint (`proxy_url` or `proxy_from_env`
   on its builder) as well, and the proxy then reads the token in the clear.
-  None of the three programs sets one.
 - **No custom DNS resolver on that endpoint, for `localhost`.** A resolver
   set with `dns_resolver` on the endpoint's builder resolves the relay host
   in place of iroh's default one, and may answer `localhost` with an address
   off the machine. A loopback IP address (`http://127.0.0.1:3340`) is not
-  resolved at all. None of the three programs sets a resolver.
-
-| Repo | Config key | CLI | Env |
-|---|---|---|---|
-| [tunnel-rs] | `[iroh].relay_auth_token` | `--relay-auth-token` | `TUNNEL_RS_RELAY_AUTH_TOKEN` |
-| [ezvpn] | `[iroh].relay_auth_token` | `--relay-token` (client) | — |
-| [flextunnel] | `relay_auth_token` | `--relay-auth-token` | — |
+  resolved at all.
 
 The per-relay startup probe validates the token: a relay that rejects it never
 comes online, is named in a warning and taken out of the relay map, and
@@ -105,27 +97,19 @@ then with a server's startup:
 [Check a relay](https://flexaccess.dev/relays/self-hosting#verify). With a
 checkout, these go further.
 
-**End to end, with tunnel-rs**, the reference relay-only path. It runs a real
-tunnel over the relay with direct paths disabled, so a pass means the relay
-alone carried the traffic:
-
-```bash
-# From a tunnel-rs checkout
-./test-scripts/run_e2e.sh --relay-url https://relay.example.com --relay-only
-```
-
-For a relay with `access.shared_token`, give tunnel-rs the token through
-`TUNNEL_RS_RELAY_AUTH_TOKEN` or `--relay-auth-token`; without it the relay
-rejects the connection and startup fails. This run is the real token check:
-the WebSocket upgrade answers `101` before the relay checks the token (see
-[iroh-relay-connection-trace.md](iroh-relay-connection-trace.md)).
-
-**This crate's own relay-only suite**, the shared endpoint builder and auth
-transcript through the relay with nothing product-specific on top:
+**End to end, over the relay alone.** This crate's relay-only suite puts the
+shared endpoint builder and auth transcript through the relay with direct paths
+disabled, so a pass means the relay alone carried the traffic:
 
 ```bash
 ./e2e/run_e2e.sh --relay-url https://relay.example.com --relay-only
 ```
+
+For a relay with `access.shared_token`, give the harness the token through
+`E2E_RELAY_AUTH_TOKEN`; without it the relay rejects the connection and startup
+fails. This run is the real token check: the WebSocket upgrade answers `101`
+before the relay checks the token (see
+[iroh-relay-connection-trace.md](iroh-relay-connection-trace.md)).
 
 **Two-relay failover**, fully offline against local `iroh-relay --dev`
 instances: iroh's own re-homing, the shared in-place failover, and starting
@@ -156,7 +140,3 @@ upstream CGNAT; see
 [nat-traversal-and-transport.md](nat-traversal-and-transport.md#nat-traversal-capability-by-nat-type).
 iroh has no signaling-only mode, so size a relay's bandwidth for the traffic of
 peers that cannot hole-punch.
-
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel

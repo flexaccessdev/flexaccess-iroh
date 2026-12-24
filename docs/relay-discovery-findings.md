@@ -1,17 +1,13 @@
-# Why the programs turn internet discovery off with custom relays
+# Why internet discovery is unnecessary with custom relays
 
-Analysis behind a setting the three programs do not expose: iroh internet
-discovery (n0 DNS lookup + pkarr publishing) is enabled with the default relay
-infrastructure and always disabled when custom relay URLs are configured. A
-former `--discovery` option (custom Pkarr URL / `"none"`) was removed. Verified
-against iroh **1.0.2** source and [tunnel-rs]'s e2e suites in `test-scripts/`
-(2026-07-20).
+Analysis of whether an application needs iroh internet discovery (n0 DNS lookup
++ pkarr publishing) once custom relay URLs are configured. Verified against iroh
+**1.0.2** source and end-to-end runs (2026-07-20).
 
-This finding is why all three programs ([tunnel-rs], [ezvpn], [flextunnel]) tie
-discovery to the relay mode rather than exposing it as a knob. It is their
-choice, made on this crate's `EndpointOptions::internet_discovery`, which has no
-default and follows nothing — see
-[relays-and-address-lookup.md](relays-and-address-lookup.md).
+This finding is why an application can tie discovery to the relay mode rather
+than expose it as a setting. That is the application's choice, made on this
+crate's `EndpointOptions::internet_discovery`, which has no default and follows
+nothing — see [relays-and-address-lookup.md](relays-and-address-lookup.md).
 
 ## Question
 
@@ -79,9 +75,8 @@ client would learn the server's current home relay). Hence the guidance in
 
 ## Empirical verification
 
-[flexaccess-iroh]'s `e2e/run_relay_failover.sh` (it took over from tunnel-rs
-in 2026-09) is fully offline: two local `iroh-relay --dev` instances, internet
-discovery auto-disabled, relay-only except in its last phase. It covers the
+[flexaccess-iroh]'s `e2e/run_relay_failover.sh` is fully offline: two local
+`iroh-relay --dev` instances, internet discovery off, relay-only except in its last phase. It covers the
 startup probe, iroh's own re-homing, and the shared failover:
 
 | Phase | Scenario |
@@ -91,21 +86,12 @@ startup probe, iroh's own re-homing, and the shared failover:
 | C | The in-place home-relay failover for the case iroh does not recover on its own; see [relay-failover.md](relay-failover.md#verification) |
 | D | The same behind a live direct connection, and a client that starts during the outage; see [relay-failover.md](relay-failover.md#verification) |
 
-tunnel-rs's `test-scripts/run_e2e.sh --relay-url <r1> --relay-url <r2>` (TCP + UDP) also
-passes against two local relays with no internet discovery, in both normal and
-`--relay-only` mode — previously the multi-relay configuration required public
-discovery.
-
-Log line confirming the behavior on endpoint creation:
+Log line on creating an endpoint with internet discovery off:
 
 ```
 INFO flexaccess_iroh::endpoint] Direct paths: on; internet discovery: off; mDNS: on
 ```
 
-mDNS local-network discovery remains enabled, except in tunnel-rs's relay-only
-mode.
+mDNS local-network discovery is a separate setting and can stay on.
 
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel
 [flexaccess-iroh]: ../README.md
