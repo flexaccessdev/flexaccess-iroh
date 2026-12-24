@@ -395,11 +395,11 @@ look up a server that has direct paths, and reaches it through the relay it
 announces. `e2e/run_mdns_lan.sh` checks both between two hosts.
 
 It works with either kind of relays. The default relays are rate-limited, so
-they do for a check that the relay path works and not for real traffic; whether
-to allow them is each program's policy, and tunnel-rs's `--relay-only` requires
-custom relays. Because its relay-only dialer tries the relays one at a time,
-`RelayConfig` keeps the configured order (deduping only exact repeats): the
-first URL is the preferred relay.
+they do for a check that the relay path works and not for real traffic. That is
+what tunnel-rs's `--relay-only` is for: it is a testing option and takes either
+kind. On the default relays its client resolves the server by endpoint ID; it
+tries custom relays one at a time, so `RelayConfig` keeps the configured order
+(deduping only exact repeats): the first URL is the preferred relay.
 
 **[tunnel-rs] is the reference program for relay-only setup.** It is the only one
 of the three that exposes relay-only as a first-class user-facing mode
