@@ -388,10 +388,11 @@ through a relay.
 
 It changes nothing about how peers are found, which is as the program sets it.
 On the default relays a relay-only server has to keep internet discovery on, or
-no client learns which relay it is on. Over mDNS it cannot be found at all: the
-mDNS library takes an announcement without IP addresses for a peer that has
-gone. A relay-only client can still look up a server that has direct paths,
-since the announcement carries the server's home relay URL too.
+no client learns which relay it is on. Over mDNS it cannot be found at all: it
+does announce its home relay URL, but the mDNS library takes an announcement
+without IP addresses for a peer that has gone. A relay-only client can still
+look up a server that has direct paths, and reaches it through the relay it
+announces. `e2e/run_mdns_lan.sh` checks both between two hosts.
 
 It works with either kind of relays. The default relays are rate-limited, so
 they do for a check that the relay path works and not for real traffic; whether

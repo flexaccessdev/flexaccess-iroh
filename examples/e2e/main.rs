@@ -34,7 +34,7 @@
 //! behind, speaks the post-quantum key exchange an endpoint needs to reach it.
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use flexaccess_iroh::auth::{
     ClientKey, ServerKey, verify_client_session_signature, verify_server_session_signature,
 };
@@ -157,14 +157,31 @@ struct RelayArgs {
     /// Reach peers only through the relays: no direct paths.
     #[arg(long)]
     relay_only: bool,
+    /// mDNS on the local network. Off unless asked for: with server and client
+    /// on one host, the client would find the server's address over it and
+    /// dial it directly, so the relays (and the failover behind a direct
+    /// connection) would never be exercised.
+    #[arg(long, value_enum, default_value_t = Mdns::Off)]
+    mdns: Mdns,
     /// The custom relays serve no QUIC address discovery: never probe any of
     /// them for it. Requires custom relays.
     #[arg(long)]
     no_quic_addr_discovery: bool,
 }
 
+/// [`Discovery`] as `--mdns` takes it.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Mdns {
+    Off,
+    Lookup,
+    Publish,
+}
+
 impl RelayArgs {
     fn resolve(&self) -> Result<RelayConfig> {
+        if self.mdns != Mdns::Off && !cfg!(feature = "mdns") {
+            bail!("--mdns needs a harness built with the `mdns` feature");
+        }
         Ok(RelayConfig::from_settings(
             &self.relay_urls,
             self.relay_auth_token.clone(),
@@ -181,11 +198,11 @@ impl RelayArgs {
                 (false, true) => Discovery::LookupAndPublish,
                 (false, false) => Discovery::Lookup,
             },
-            // Everything here runs on one host: over mDNS a client would find
-            // the server's address and dial it directly, so the relays (and
-            // the failover behind a direct connection) would never be
-            // exercised.
-            mdns: Discovery::Off,
+            mdns: match self.mdns {
+                Mdns::Off => Discovery::Off,
+                Mdns::Lookup => Discovery::Lookup,
+                Mdns::Publish => Discovery::LookupAndPublish,
+            },
         }
     }
 }
@@ -214,6 +231,10 @@ struct ClientArgs {
     /// The server's EndpointId, as logged by `server`.
     #[arg(long)]
     server_id: EndpointId,
+    /// Dial the server by its EndpointId alone, with no relay hints, so that
+    /// only discovery can find it.
+    #[arg(long)]
+    by_id: bool,
     /// Client authentication key file (flexaccess-keys format).
     #[arg(long)]
     private_key_file: PathBuf,
@@ -545,15 +566,20 @@ async fn exchange(
     // With custom relays discovery is off, so the relay hints are how the
     // server is reached at all: iroh sends the handshake through every one of
     // them and it succeeds via whichever relay the server is homed on.
+    let hints = if args.by_id {
+        &[]
+    } else {
+        relay_config.custom_urls()
+    };
     let mut addr = EndpointAddr::new(args.server_id);
-    for url in relay_config.custom_urls() {
+    for url in hints {
         addr = addr.with_relay_url(url.clone());
     }
     let timeout = Duration::from_secs(args.connect_timeout);
     info!(
         "Connecting to {} with {} relay hint(s) (timeout {}s)...",
         args.server_id,
-        relay_config.custom_urls().len(),
+        hints.len(),
         timeout.as_secs()
     );
     let conn = tokio::time::timeout(timeout, endpoint.connect(addr, ALPN))

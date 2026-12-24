@@ -200,6 +200,7 @@ through a product: `run_e2e.sh` covers the auth transcript and connectivity
 (default relays, custom relays, relay-only), `run_relay_failover.sh` covers
 the startup probe and the in-place home-relay failover against two local
 `iroh-relay` instances, fully offline. CI runs the offline suites.
+`run_mdns_lan.sh` covers mDNS between two hosts on one network, on demand.
 
 ```sh
 cargo install iroh-relay --features server   # one-time
