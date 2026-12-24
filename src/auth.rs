@@ -18,7 +18,7 @@
 //! [`SESSION_BINDING_LENGTH`] bytes from its TLS session with the TLS exporter
 //! (RFC 8446 §7.5), once per direction: under [`SERVER_EXPORTER_LABEL`] for the
 //! server's proof and [`CLIENT_EXPORTER_LABEL`] for the client's, each with the
-//! application's context (for example `b"flextunnel-auth-v1"`) as exporter
+//! application's context (for example `b"my-app-auth-v1"`) as exporter
 //! context. A proof is the context followed by those bytes, signed with the
 //! prover's ML-DSA-87 key and sent with its public key. The two labels keep a
 //! proof made in one direction from ever passing in the other.

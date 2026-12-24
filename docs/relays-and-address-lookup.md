@@ -1,19 +1,16 @@
 # Relays and Address Lookup (Default vs Custom)
 
 How a dialer finds a peer depends on the relay mode. This is the single most
-important shared decision across [tunnel-rs], [ezvpn], and [flextunnel], and
-one implementation serves all three: the `relay` and `endpoint` modules of
-[`flexaccess-iroh`](../README.md).
+important decision in this layer, implemented by the `relay` and `endpoint`
+modules of [`flexaccess-iroh`](../README.md).
 
-This is the design. What it means for someone running ezvpn or flextunnel,
-with each tool's settings, is on the website:
+This is the design. The guide for users is on the website:
 [Relays](https://flexaccess.dev/relays).
 
 The default-vs-custom distinction is resolved **once**, at config time, into a
 `RelayConfig` enum — `Default` vs `Custom` — which selects the relay map iroh
-uses. All three programs let it decide iroh internet discovery (n0 pkarr publish
-+ DNS lookup) too: on for the default relays, off for custom relays. None of
-them exposes that as a setting.
+uses. The intended use is to let it decide iroh internet discovery (n0 pkarr
+publish + DNS lookup) too: on for the default relays, off for custom relays.
 
 | | Relay map | n0 pkarr publish | n0 DNS lookup | How the dialer finds the peer |
 |---|---|---|---|---|
@@ -23,13 +20,12 @@ them exposes that as a setting.
 The crate ties none of this together: `EndpointOptions` has a setting each for
 direct paths (`direct_paths`), n0 discovery (`internet_discovery`) and mDNS
 (`mdns`), every combination of them builds with either kind of relays, and the
-table is what the three programs set. Each kind of discovery is off, lookup
-only, or lookup and publish: a server with a persistent identity publishes, a
+table is the setup this document describes. Each kind of discovery is off,
+lookup only, or lookup and publish: a server with a persistent identity publishes, a
 client that only dials out never advertises its ephemeral id.
 
 mDNS is deliberately left out of that table: unlike the n0 lookup stack it does
-**not** follow the relay mode, and it is the one piece of address lookup the
-three programs do not enable alike. See [mDNS](#mdns) below.
+**not** follow the relay mode. See [mDNS](#mdns) below.
 
 ## Background: iroh address lookup
 
@@ -64,7 +60,7 @@ itself.
 
 ## Custom relays
 
-The programs turn internet discovery **off** — nothing is published to or resolved from
+With internet discovery **off**, nothing is published to or resolved from
 n0's `dns.iroh.link`. Instead the dialer attaches every configured relay URL to
 the peer's `EndpointAddr` as transport-address hints. iroh sends QUIC Initials to
 every configured relay, so the handshake succeeds via whichever relay the peer is
@@ -98,20 +94,10 @@ failure-mode caveats, and the e2e verification.
 
 ## mDNS
 
-mDNS local-network discovery is independent of the relay mode: where it is
-enabled at all, it stays on in **both** default and custom mode. It takes the
-crate's `mdns` feature (which the crate itself compiles out on iOS) and
-`EndpointOptions::mdns`, and unlike
-the rest of the lookup stack it is not uniform across the three programs:
-
-| Repo | mDNS |
-|---|---|
-| [tunnel-rs] | on in both relay modes; **off under `--relay-only`** |
-| [ezvpn] | **never enabled** — the `mdns` feature is off |
-| [flextunnel] | on in both relay modes; **compiled out on iOS**, where raw multicast needs the `com.apple.developer.networking.multicast` entitlement |
-
-So the only place mDNS is switched off *by mode* is tunnel-rs's relay-only mode
-(see below); everywhere else it is a fixed per-program property.
+mDNS local-network discovery is independent of the relay mode: it works the
+same with default and custom relays. It takes the crate's `mdns` feature and
+`EndpointOptions::mdns`. The crate compiles it out on iOS, where raw multicast
+needs the `com.apple.developer.networking.multicast` entitlement.
 
 Where it is on, every endpoint **looks peers up** over mDNS, but only one built
 with `Discovery::LookupAndPublish` **announces itself**: a server does, a
@@ -386,7 +372,7 @@ on the *real* endpoint, so it is reachable only over relays. One side is
 enough: a client with direct paths allowed still reaches a relay-only server
 through a relay.
 
-It changes nothing about how peers are found, which is as the program sets it.
+It changes nothing about how peers are found, which is as the application sets it.
 On the default relays a relay-only server has to keep internet discovery on, or
 no client learns which relay it is on. Over mDNS it cannot be found at all: it
 does announce its home relay URL, but the mDNS library takes an announcement
@@ -396,46 +382,41 @@ announces. `e2e/run_mdns_lan.sh` checks both between two hosts.
 
 It works with either kind of relays. The default relays are rate-limited, so
 they do for a check that the relay path works and not for real traffic; whether
-to allow them is each program's policy, and tunnel-rs's `--relay-only` requires
-custom relays. Because its relay-only dialer tries the relays one at a time,
-`RelayConfig` keeps the configured order (deduping only exact repeats): the
-first URL is the preferred relay.
+to allow them is the application's policy. A relay-only dialer can try custom
+relays one at a time (see [Connect path](#connect-path)), so `RelayConfig` keeps
+the configured order (deduping only exact repeats): the first URL is the
+preferred relay.
 
-**[tunnel-rs] is the reference program for relay-only setup.** It is the only one
-of the three that exposes relay-only as a first-class user-facing mode
-(`--relay-only` on both `server` and `client`, CLI-only so it cannot be switched
-on accidentally from a config file), and it carries the matching sequential
-per-relay failover dial path. The fully offline two-relay e2e suites for the
-relay layer itself live with the crate (`e2e/` in [flexaccess-iroh], see
-[relay-failover.md](relay-failover.md#verification)). Use tunnel-rs to
-validate a self-hosted relay end to end before pointing other programs at it —
-see [self-hosting.md](self-hosting.md). ezvpn has it on the server alone, for
-testing (`server start --relay-only`), and flextunnel does not expose it.
+The fully offline two-relay e2e suites for the relay layer live with the crate
+(`e2e/`, see [relay-failover.md](relay-failover.md#verification)). To validate
+a self-hosted relay end to end, see
+[self-hosting.md](self-hosting.md#verifying-a-relay).
 
 ## Connect path
 
-With custom relays, all three attach every configured relay URL to the peer's
-`EndpointAddr` and dial **once**, letting iroh fan the QUIC Initials out across
-the hints. Relay-only is the exception: with no direct path to fall back on,
-tunnel-rs dials the relays **one at a time** so a dead relay fails fast and the
-next is tried.
+Dialing is the application's. With custom relays, attach every configured relay
+URL to the peer's `EndpointAddr` and dial **once**, letting iroh fan the QUIC
+Initials out across the hints. A relay-only dialer, with no direct path to fall
+back on, can instead dial the relays **one at a time**, so a dead relay fails
+fast and the next is tried.
 
-Every dial is wrapped in a timeout — an untimed `endpoint.connect` can hang
+Wrap every dial in a timeout — an untimed `endpoint.connect` can hang
 indefinitely when no path is reachable.
 
-## Where this lives in each repo
+## Where this lives
 
-The shared part is one crate; each program keeps a thin layer over its
-builder.
+| Module | What it has |
+|---|---|
+| `src/relay.rs` | `RelayConfig` (two or more custom relays, or one in reduced-redundancy mode) and the per-relay probe |
+| `src/endpoint.rs` | the base builder (`endpoint_builder` + `EndpointOptions`) and `create_endpoint`, which binds with every relay, runs the probe beside the endpoint, takes the relays that fail it out of the live relay map, and returns the probe in `CreatedEndpoint` |
+| `src/relay_failover.rs` | the in-place home-relay failover, which also restores those relays |
+| `src/relay_health.rs` | the on-demand `/healthz` relay health check (feature `relay-health`) |
+| `e2e/` | the e2e suites for all of it |
 
-| Repo | Implementation | Notes |
-|---|---|---|
-| [flexaccess-iroh] | `src/relay.rs`, `src/endpoint.rs`, `src/relay_failover.rs`, `src/relay_health.rs`, `e2e/` | `RelayConfig` (two or more custom relays, or one in reduced-redundancy mode), the per-relay probe, the base builder (`endpoint_builder` + `EndpointOptions`), `create_endpoint` (binds with every relay, runs the probe beside the endpoint and takes the relays that fail it out of the live relay map, returns the probe in `CreatedEndpoint`), the in-place home-relay failover (restores them), the e2e suites for all of it, and the on-demand `/healthz` relay health check (feature `relay-health`) |
-| [tunnel-rs] | `src/iroh_mode/endpoint.rs` | `mf/4` ALPN, transport tuning, user-facing `--relay-only` + sequential relay failover dial; `mdns` on |
-| [ezvpn] | `src/transport/endpoint.rs`, `src/transport/paths.rs` | VPN ALPN, transport tuning, bounded connect; `mdns` off; iroh fork via `[patch.crates-io]`; shows the crate's `/healthz` relay health check in its status UIs |
-| [flextunnel] | `crates/flextunnel-core/src/transport/endpoint.rs`, `.../transport/paths.rs` | regular and quick-mode ALPNs + native endpoint allowlist hook for quick mode; the client's rebuildable endpoint (`ClientEndpoint`, its own since the crate dropped rebuilds); `mdns` on (crate compiles it out on iOS); each client destination attaches the configured relay hints; shows the crate's `/healthz` relay health check in its status UIs |
+An application keeps a thin layer of its own over the builder: its ALPNs,
+transport tuning, identity, and what it sets in `EndpointOptions`.
 
-The `/healthz` status check (`relay_health`, used by ezvpn and flextunnel) is a
+The `/healthz` status check (`relay_health`) is a
 *different* thing from the startup probe: it runs only when a status snapshot is
 requested, hits the relay's **unauthenticated** HTTP health endpoint, and so
 confirms the relay is *up*, not that the token is accepted. Token validation is
@@ -443,7 +424,3 @@ the startup probe's job. It asks for `healthz` under the relay URL's path, the
 way iroh joins `relay` to dial it, so a relay served under a path prefix
 (`https://relay.example.com/prefix/`) is checked at `/prefix/healthz`. A
 `wss://` or `ws://` relay URL is checked over `https://` or `http://`.
-
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel

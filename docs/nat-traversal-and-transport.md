@@ -1,18 +1,15 @@
 # NAT Traversal and the QUIC Transport
 
-[tunnel-rs], [ezvpn], and [flextunnel] share the same iroh transport stack: hole
-punching, relay fallback, and the QUIC/TLS 1.3 encryption stack are iroh's, and
-none of the three implements any of it itself — they configure an
-`iroh::Endpoint` and hand it an ALPN. Those shared transport primitives are what
-this document describes.
+Applications on this crate share the same iroh transport stack: hole punching,
+relay fallback, and the QUIC/TLS 1.3 encryption stack are iroh's, and an
+application implements none of it itself — it configures an `iroh::Endpoint` and
+hands it an ALPN. Those shared transport primitives are what this document
+describes.
 
-They configure that endpoint through one shared builder
-([`flexaccess-iroh`](../README.md)), but
-what each asks of it differs — ezvpn runs no mDNS at all, tunnel-rs is the only
-one with a user-facing relay-only mode, and flextunnel compiles mDNS out on
-iOS — and the QUIC transport tuning is each program's own. See
-[relays-and-address-lookup.md](relays-and-address-lookup.md) for the per-repo
-matrix.
+The endpoint is configured through one shared builder
+([`flexaccess-iroh`](../README.md)). Whether it has direct paths, internet
+discovery and mDNS is each application's choice, and so is the QUIC transport
+tuning.
 
 For how relays are *configured* (default vs custom, hints, the startup probe),
 see [relays-and-address-lookup.md](relays-and-address-lookup.md). For running
@@ -66,9 +63,9 @@ every relay hint — so the initially selected path may be either direct or
 relayed, depending on which one answers first. On a LAN, or when a direct address
 is already known and reachable, a connection can be direct from the very first
 packet; where a direct path is not (yet) usable, it starts relayed. Either way an
-established connection can switch paths mid-life, so all three programs log the
-selected path and re-log on change (the relay → direct upgrade after a successful
-hole punch being the common case).
+established connection can switch paths mid-life (the relay → direct upgrade after
+a successful hole punch being the common case), so an application that reports
+the selected path has to follow its changes.
 
 With custom relays there is no discovery step: the dialer supplies the relay
 URLs as hints instead. Everything after that is the same.
@@ -105,8 +102,8 @@ graph LR
 Under **any** NAT type a connection can still be carried by a relay — but only
 when relay mode is enabled *and* at least one configured relay is actually
 reachable from both peers. Neither is automatic: `RelayMode::Disabled` turns
-relaying off entirely (all three programs leave relays on for real endpoints, so
-this is normally a given), and a relay that is down, blocked by an egress
+relaying off entirely (`RelayConfig` never selects it, so with this crate that is
+normally a given), and a relay that is down, blocked by an egress
 firewall, or rejecting the auth token is no fallback at all. When there is no
 usable relay and hole punching fails, the connection fails. The per-relay startup
 probe exists precisely to make that failure loud at startup rather than silent
@@ -201,18 +198,15 @@ graph TB
 
 Endpoint identity is the TLS identity: the `EndpointId` is an Ed25519 public
 key, so dialing an ID authenticates the peer as a side effect of the handshake.
-That authenticates the *endpoint*, not the user — each program layers its own
-application-level authorization on top (ML-DSA-87 authorized clients in
-tunnel-rs and flextunnel, the VPN handshake in ezvpn), so transport identity
+That authenticates the *endpoint*, not the user — each application layers its own
+authorization on top, so transport identity
 and access control stay independent. The Ed25519 identity is not post-quantum; the key
 exchange is (ML-KEM-1024), and the shared auth transcript authenticates both
 sides with ML-DSA-87 over the TLS session rather than the endpoint id, so the
 endpoint id only routes; see [cryptography.md](cryptography.md).
 
-Each program defines its own QUIC ALPN, and a peer that offers a different one
-does not complete the handshake. ezvpn includes its protocol version in the
-ALPN. flextunnel uses a fixed label for each connection mode and checks the
-protocol version in its application handshake. The client advertises its ALPN
+Each application defines its own QUIC ALPN, and a peer that offers a different
+one does not complete the handshake. The client advertises its ALPN
 in the QUIC Initial handshake, whose contents can be read by a relay that
 forwards the packets. Application data remains encrypted end to end. See
 [RFC 9001, section 7](https://www.rfc-editor.org/rfc/rfc9001.html#section-7).
@@ -252,22 +246,14 @@ a 1280-byte MTU — and because the connection driver holds the connection lock
 across each send, everything feeding it waits too. Upstream iroh pays this on
 every Apple client.
 
-The fix pattern, implemented in ezvpn's netwatch fork
-([`netwatch/src/udp/peers.rs`](https://github.com/flexaccessdev/net-tools/blob/ezvpn-bufforce-0.19.3/netwatch/src/udp/peers.rs)):
-a peer that receives a sustained flow (64 sends within a second) gets its own
+The fix pattern, which takes a fork of iroh's `netwatch`: a peer that receives a sustained flow (64 sends within a second) gets its own
 socket, bound with `SO_REUSEPORT` to the main socket's address and port and
 connected to the peer. The kernel steers that peer's inbound datagrams to it
 (an exact four-tuple match beats the wildcard binding; verified, including
 that other peers still reach the main socket and that the source address and
 `IP_RECVDSTADDR` are still reported), so the receive loop polls the peer
 sockets alongside the main one. The peer sees the same port throughout, so
-nothing changes on the wire or in hole punching. ezvpn measured upload
-136 → 230 Mbit/s and download 550 → 1000 Mbit/s from this alone on that VM;
-the rest of its Apple data-path work is in its
-[Architecture.md](https://github.com/flexaccessdev/ezvpn/blob/main/docs/Architecture.md)
-under "Throughput Design". tunnel-rs and flextunnel build on upstream iroh and
-pay the cost until they take the fork or upstream adopts the pattern.
-
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel
+nothing changes on the wire or in hole punching. On that VM it
+alone took a VPN data path from 136 to 230 Mbit/s up and from 550 to 1000 Mbit/s
+down. An application on upstream iroh pays the cost until upstream adopts the
+pattern.

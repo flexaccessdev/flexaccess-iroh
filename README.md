@@ -2,15 +2,10 @@
 
 Shared iroh transport layer for FlexAccess applications, as a Rust crate.
 
-The programs built on iroh in this org — [tunnel-rs], [ezvpn], [flextunnel] —
-share one transport foundation. Its design is documented once in
+FlexAccess applications share one transport foundation. Its design is documented once in
 [`docs/`](docs/README.md); this crate is that design as code, so a fix to the
 relay failover or the relay probe lands here once, together with its
 documentation, instead of being ported by hand into every repo.
-
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel
 
 ## What is in it
 
@@ -178,11 +173,11 @@ it are on the website: [Relays](https://flexaccess.dev/relays) and
 
 | Document | What it covers |
 |---|---|
-| [relays-and-address-lookup.md](docs/relays-and-address-lookup.md) | default vs custom relays, n0 internet discovery and mDNS and how each program sets them, relay hints, the relay auth token, the startup probe, relay-only mode — start here |
+| [relays-and-address-lookup.md](docs/relays-and-address-lookup.md) | default vs custom relays, n0 internet discovery and mDNS, relay hints, the relay auth token, the startup probe, relay-only mode — start here |
 | [relay-failover.md](docs/relay-failover.md) | how a custom-relay server stays reachable when its home relay stops working, and the e2e suite that proves it |
-| [nat-traversal-and-transport.md](docs/nat-traversal-and-transport.md) | what the programs get from `iroh::Endpoint`: hole punching, relay fallback, NAT types, the QUIC/TLS 1.3 stack, performance |
+| [nat-traversal-and-transport.md](docs/nat-traversal-and-transport.md) | what an application gets from `iroh::Endpoint`: hole punching, relay fallback, NAT types, the QUIC/TLS 1.3 stack, performance |
 | [self-hosting.md](docs/self-hosting.md) | development notes on self-hosting a relay: the checks that need a checkout, and the measurements behind [the website's guide](https://flexaccess.dev/relays/self-hosting) |
-| [relay-discovery-findings.md](docs/relay-discovery-findings.md) | the analysis behind the programs turning internet discovery off with custom relays |
+| [relay-discovery-findings.md](docs/relay-discovery-findings.md) | the analysis behind turning internet discovery off with custom relays |
 | [iroh-relay-connection-trace.md](docs/iroh-relay-connection-trace.md) | what happens on `endpoint.online()`, and troubleshooting a relay by hand |
 
 ## Development

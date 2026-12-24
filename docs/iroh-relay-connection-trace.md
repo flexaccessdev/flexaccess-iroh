@@ -1,9 +1,9 @@
 # Iroh Relay Connection Trace
 
 This document traces the API calls made when `endpoint.online()` is called in
-iroh. Useful for troubleshooting relay connectivity issues in [tunnel-rs],
-[ezvpn], and [flextunnel] alike — the relay client is iroh's, so the trace is the
-same for all three. For deployment instructions see
+iroh. Useful for troubleshooting relay connectivity issues in any application on
+this crate — the relay client is iroh's, so the trace is the same for all of
+them. For deployment instructions see
 [self-hosting.md](self-hosting.md).
 
 ## Status: Cloudflare Tunnel works
@@ -177,7 +177,3 @@ Caveats confirmed against a live named tunnel (2026-07-19):
   `--http1.1` and with `--no-alpn`; Cloudflare's edge falls back to HTTP/1.1
   whenever the client doesn't offer `h2` via ALPN, which the iroh client never
   does.
-
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel

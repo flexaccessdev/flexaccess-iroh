@@ -12,7 +12,7 @@ and a relay forwards QUIC Initials only to endpoints currently registered on
 it. Everything below is about keeping that one registration somewhere useful.
 
 The implementation is `flexaccess_iroh::relay_failover::fail_over_home_relay`;
-each program's server runs it alongside its accept loop. It is armed for
+an application's server runs it alongside its accept loop. It is armed for
 **custom relays only**: with the default relays reachability rests on n0
 publishing and resolution, not on one relay registration. Since v0.0.8 the
 same outage is also survived by a process that *starts* while it lasts: the
@@ -176,7 +176,7 @@ restoration logs as it does for a relay the failover removed.
 ## Verification
 
 The crate's own suite, `e2e/run_relay_failover.sh` in [flexaccess-iroh]
-(it took over from tunnel-rs in 2026-09; see the crate's `e2e/README.md`),
+(see the crate's `e2e/README.md`),
 runs fully offline against two local `iroh-relay --dev` instances, driving a
 minimal harness (`examples/e2e`) that uses every module of the crate and
 nothing of any product. Phases A–C run relay-only; Phase D allows direct
@@ -189,7 +189,7 @@ off-LAN:
 | A | Startup: both relays down fails; one relay down starts with a warning and the client connects through the other; a single custom relay (reduced-redundancy mode) starts with a warning and the client connects through it, and fails to start when that relay is down |
 | B | A relay dies at runtime: the server re-homes on its own within a net-report cycle, a restarted client with both relays connects; both down fails; both back reconnects |
 | C | The home relay is replaced by a fake that answers `/ping` but refuses relay connections, with the other relay behind a latency-adding proxy so net_report keeps preferring the fake: nothing re-homes on its own, the failover removes the fake from the relay map after 60 s, the server homes on the other relay in place (same process, same endpoint) and a client connects; when the real relay returns, the restore probe puts it back and the server moves back onto it |
-| D | The same wedge with direct paths allowed and a client holding a live connection, logging every path of it with its RTT and selected flag (the view flextunnel's connection-path status shows). Its paths are `relay1 + direct`; through the wedge it keeps echoing over the direct path and ends up direct-only; the failover still moves the server onto relay2 in the background; a new relay-only client's connection path shows relay2 as the home relay. Then a client with the same two-relay configuration redials during the outage, as a LAN client that restarts would: its probe finds relay1 not connectable and takes it out of the relay map, the client comes online on relay2, reaches the server, and goes direct again |
+| D | The same wedge with direct paths allowed and a client holding a live connection, logging every path of it with its RTT and selected flag. Its paths are `relay1 + direct`; through the wedge it keeps echoing over the direct path and ends up direct-only; the failover still moves the server onto relay2 in the background; a new relay-only client's connection path shows relay2 as the home relay. Then a client with the same two-relay configuration redials during the outage, as a LAN client that restarts would: its probe finds relay1 not connectable and takes it out of the relay map, the client comes online on relay2, reaches the server, and goes direct again |
 
 Phases C and D exercise this document (the last step of D, the redial, is the
 startup exclusion; it fails without it); Phases A and B are iroh's own behavior
@@ -198,12 +198,12 @@ the crate's CI, which is dispatched by hand.
 
 ## Where this lives
 
-| Repo | Failover | Serve loop |
-|---|---|---|
-| [flexaccess-iroh] | `src/relay_failover.rs`; the single-relay mode and the tolerant probe in `src/relay.rs`; the startup exclusion and `CreatedEndpoint` in `src/endpoint.rs`; the e2e suite above in `e2e/` | — |
-| [tunnel-rs] | crate, on v0.0.8 (tunnel-rs v0.6.4): in-place failover and the startup exclusion; `create_server_endpoint` returns `CreatedEndpoint` and the client keeps a relay it could not probe out for its lifetime | `run_multi_source_server` in `src/iroh_mode/multi_source.rs`, selected alongside the accept loop, fed `relays_left_out`. **First consumer** |
-| [ezvpn] | crate, on v0.0.8 (ezvpn v0.0.47): in-place failover and the startup exclusion | `VpnServer::run` in `src/tunnel/server.rs`, selected alongside the accept loop, fed `relays_left_out`; the endpoint watch channel that let the TUN reader follow a rebuilt endpoint is gone |
-| [flextunnel] | crate, on v0.0.8 (flextunnel v0.0.76): in-place failover and the startup exclusion. The **client's** rebuildable endpoint (`ClientEndpoint`, its reconnect loop's every-third-attempt rebuild for a wedged client endpoint) is flextunnel's own code now that the crate carries no rebuild | `run_server` in `crates/flextunnel-cli/src/main.rs`, selected alongside `ProxyServer::run`, fed `relays_left_out` |
+The failover is `src/relay_failover.rs`; the single-relay mode and the tolerant
+probe are in `src/relay.rs`; the startup exclusion and `CreatedEndpoint` are in
+`src/endpoint.rs`; the e2e suite above is in `e2e/`. An application's server
+selects the failover alongside its accept loop and hands it
+`CreatedEndpoint::relays`. One that does not run it, such as a short-lived
+client, keeps a relay it could not probe out for its lifetime.
 
 ## History
 
@@ -238,6 +238,3 @@ above).
 
 [#4435]: https://github.com/n0-computer/iroh/pull/4435
 [flexaccess-iroh]: ../README.md
-[tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
-[ezvpn]: https://github.com/flexaccessdev/ezvpn
-[flextunnel]: https://github.com/flexaccessdev/flextunnel
