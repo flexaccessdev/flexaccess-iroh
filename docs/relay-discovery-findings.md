@@ -1,6 +1,6 @@
-# Why internet discovery is disabled automatically with custom relays
+# Why the programs turn internet discovery off with custom relays
 
-Analysis behind making internet discovery non-configurable: iroh internet
+Analysis behind a setting the three programs do not expose: iroh internet
 discovery (n0 DNS lookup + pkarr publishing) is enabled with the default relay
 infrastructure and always disabled when custom relay URLs are configured. A
 former `--discovery` option (custom Pkarr URL / `"none"`) was removed. Verified
@@ -8,7 +8,9 @@ against iroh **1.0.2** source and [tunnel-rs]'s e2e suites in `test-scripts/`
 (2026-07-20).
 
 This finding is why all three programs ([tunnel-rs], [ezvpn], [flextunnel]) tie
-discovery to the relay mode rather than exposing it as a knob — see
+discovery to the relay mode rather than exposing it as a knob. It is their
+choice, made on this crate's `EndpointOptions::internet_discovery`, which has no
+default and follows nothing — see
 [relays-and-address-lookup.md](relays-and-address-lookup.md).
 
 ## Question
@@ -97,11 +99,11 @@ discovery.
 Log line confirming the behavior on endpoint creation:
 
 ```
-INFO tunnel_rs::iroh_mode::endpoint] Internet discovery disabled (custom relays configured)
+INFO flexaccess_iroh::endpoint] Direct paths: on; internet discovery: off; mDNS: on
 ```
 
-mDNS local-network discovery remains enabled; relay-only mode skips all
-discovery including mDNS.
+mDNS local-network discovery remains enabled, except in tunnel-rs's relay-only
+mode.
 
 [tunnel-rs]: https://github.com/flexaccessdev/tunnel-rs
 [ezvpn]: https://github.com/flexaccessdev/ezvpn

@@ -25,10 +25,9 @@ through real relays — deliberately not an application. Built with
 Everything a product adds — its ALPN, QUIC tuning, config files, forwarding —
 is left out, so a failure here is a failure of this crate or of iroh.
 
-The harness is built **without** the crate's `mdns` feature, and refuses to
-run with direct paths allowed if it was built with it: every process here is
-on one host, so mDNS would hand a client the server's address directly and
-the relays would never be exercised. Without it, the handshake goes through
+The harness never turns mDNS on: every process here is on one host, so mDNS
+would hand a client the server's address directly and the relays would never
+be exercised. Without it, the handshake goes through
 the relay and a direct path is learned through it, exactly as off-LAN.
 
 ## Suites
@@ -43,6 +42,7 @@ the relay and a direct path is learned through it, exactly as off-LAN.
 cargo install iroh-relay --features server      # one-time
 
 ./e2e/run_e2e.sh                                # default relays + n0 discovery (internet)
+./e2e/run_e2e.sh --relay-only                   # ... relay paths only
 ./e2e/run_e2e.sh --local-relays                 # two local relays, offline, direct paths allowed
 ./e2e/run_e2e.sh --local-relays --relay-only    # ... relay paths only
 ./e2e/run_e2e.sh --relay-url URL --relay-url URL [--relay-only]   # your own relays
@@ -80,5 +80,5 @@ custom relays, so its failure never skips an offline suite, and it runs
 without local relays, so their setup cannot keep it from running. With it runs
 `relay-tls` against n0's four production relays and `dns.iroh.link`: this
 crate's provider has no classical key exchange, so the default relays work
-only while n0 serves a post-quantum one. The default-relay run of `run_e2e.sh` needs
-n0's DNS as well and is left to a developer machine.
+only while n0 serves a post-quantum one. The default-relay runs of `run_e2e.sh` need
+n0's DNS as well and are left to a developer machine.

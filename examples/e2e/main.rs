@@ -39,7 +39,7 @@ use flexaccess_iroh::auth::{
     ClientKey, ServerKey, verify_client_session_signature, verify_server_session_signature,
 };
 use flexaccess_iroh::endpoint::{
-    CreatedEndpoint, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
+    CreatedEndpoint, Discovery, EndpointOptions, PendingCloses, create_endpoint, endpoint_builder,
 };
 use flexaccess_iroh::flexaccess_keys::{
     self, AuthorizedClient, AuthorizedClients, Fingerprint, PrivateKey, PublicKey,
@@ -147,15 +147,14 @@ enum Command {
 #[derive(Args)]
 struct RelayArgs {
     /// Custom relay URL (repeatable; one alone is reduced-redundancy mode, or
-    /// none for the default relays). Custom relays disable n0 internet
-    /// discovery.
+    /// none for the default relays). n0 internet discovery is on with the
+    /// default relays and off with custom ones.
     #[arg(long = "relay-url")]
     relay_urls: Vec<String>,
     /// Shared relay auth token, sent to every custom relay.
     #[arg(long, env = "E2E_RELAY_AUTH_TOKEN")]
     relay_auth_token: Option<String>,
-    /// Reach peers only through the configured relays: no direct paths, no
-    /// address lookup of any kind. Requires custom relays.
+    /// Reach peers only through the relays: no direct paths.
     #[arg(long)]
     relay_only: bool,
     /// The custom relays serve no QUIC address discovery: never probe any of
@@ -166,34 +165,27 @@ struct RelayArgs {
 
 impl RelayArgs {
     fn resolve(&self) -> Result<RelayConfig> {
-        let config = RelayConfig::from_settings(
+        Ok(RelayConfig::from_settings(
             &self.relay_urls,
             self.relay_auth_token.clone(),
             self.no_quic_addr_discovery.then_some(false),
-        )?;
-        if self.relay_only && !config.is_custom() {
-            bail!("--relay-only requires custom relays (--relay-url)");
-        }
-        // Everything here runs on one host. With mDNS compiled in, a client
-        // with direct paths allowed would find the server over mDNS and dial
-        // it directly, so the relays (and the failover behind a direct
-        // connection) would never be exercised. Relay-only mode adds no
-        // address lookup at all and is unaffected.
-        if !self.relay_only && cfg!(feature = "mdns") {
-            bail!(
-                "the harness was built with the `mdns` feature; with direct paths allowed, \
-                 mDNS would bypass the relays entirely. Build it without features \
-                 (cargo build --example e2e)"
-            );
-        }
-        Ok(config)
+        )?)
     }
 
-    fn options(&self, publish_address: bool) -> EndpointOptions {
+    fn options(&self, relay_config: &RelayConfig, server: bool) -> EndpointOptions {
         EndpointOptions {
             transport_config: QuicTransportConfig::default(),
-            publish_address,
-            relay_only: self.relay_only,
+            direct_paths: !self.relay_only,
+            internet_discovery: match (relay_config.is_custom(), server) {
+                (true, _) => Discovery::Off,
+                (false, true) => Discovery::LookupAndPublish,
+                (false, false) => Discovery::Lookup,
+            },
+            // Everything here runs on one host: over mDNS a client would find
+            // the server's address and dial it directly, so the relays (and
+            // the failover behind a direct connection) would never be
+            // exercised.
+            mdns: Discovery::Off,
         }
     }
 }
@@ -328,7 +320,7 @@ async fn run_server(args: ServerArgs) -> Result<()> {
     };
     info!("EndpointId: {}", secret.public());
 
-    let builder = endpoint_builder(&relay_config, args.relay.options(true))
+    let builder = endpoint_builder(&relay_config, args.relay.options(&relay_config, true))
         .alpns(vec![ALPN.to_vec()])
         .secret_key(secret);
     let CreatedEndpoint { endpoint, relays } =
@@ -517,7 +509,7 @@ async fn run_client(args: ClientArgs) -> Result<ExitCode> {
         .map_err(anyhow::Error::from)?
         .into();
     let relay_config = args.relay.resolve()?;
-    let builder = endpoint_builder(&relay_config, args.relay.options(false));
+    let builder = endpoint_builder(&relay_config, args.relay.options(&relay_config, false));
     // The process ends with this one exchange, and its runtime with it: the
     // closes the endpoint's creation stopped waiting for are seen through
     // first, whether it succeeded or not.

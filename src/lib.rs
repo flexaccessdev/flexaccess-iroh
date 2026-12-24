@@ -6,13 +6,14 @@
 //! that foundation as code, so a fix lands once instead of being ported by hand
 //! across repos:
 //!
-//! - [`relay`]: the default-vs-custom [`relay::RelayConfig`] (which also decides
-//!   whether n0 internet discovery is on; custom relays are deduplicated, and a
-//!   single one runs in reduced-redundancy mode, with no failover), the shared
+//! - [`relay`]: the default-vs-custom [`relay::RelayConfig`] (custom relays
+//!   are deduplicated, and a single one runs in reduced-redundancy mode, with
+//!   no failover), the shared
 //!   relay auth token (sent only to relays reached over TLS), the all-or-none QUIC address discovery setting of the
 //!   custom relays, and the per-relay startup probe.
-//! - [`endpoint`]: the common endpoint builder and the bind-and-come-online
-//!   policy.
+//! - [`endpoint`]: the common endpoint builder, on which the application sets
+//!   direct paths, internet discovery and mDNS each on its own, and the
+//!   bind-and-come-online policy.
 //! - [`relay_failover`]: the server-side home-relay failover that moves the
 //!   endpoint onto another configured relay, in place, when its home relay is
 //!   lost and iroh does not recover it on its own.
