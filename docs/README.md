@@ -48,8 +48,8 @@ crate's `iroh` to that fork with `[patch.crates-io]` so the graph holds one
   (iroh's Ed25519 endpoint identity, relay certificates), and what relay TLS
   still lacks for the CNSA 2.0 level.
 - **[relays-and-address-lookup.md](relays-and-address-lookup.md)** — the core
-  shared design. Default vs custom relays, how that single choice also decides
-  whether n0 internet discovery is on, relay hints, the shared relay auth token,
+  shared design. Default vs custom relays, how each program sets n0 internet
+  discovery and mDNS, relay hints, the shared relay auth token,
   the strict per-relay startup probe, and relay-only mode. **Start here.**
 - **[relay-failover.md](relay-failover.md)** — how a custom-relay server
   stays reachable when its home relay stops working: what iroh 1.1.0 recovers
@@ -70,8 +70,8 @@ crate's `iroh` to that fork with `[patch.crates-io]` so the graph holds one
   measurements behind the website's
   [Self-host a relay](https://flexaccess.dev/relays/self-hosting) guide.
 - **[relay-discovery-findings.md](relay-discovery-findings.md)** — the analysis
-  (against iroh 1.0.2 internals) behind making internet discovery
-  non-configurable and tying it to the relay mode.
+  (against iroh 1.0.2 internals) behind the three programs turning internet
+  discovery off with custom relays.
 - **[iroh-relay-connection-trace.md](iroh-relay-connection-trace.md)** — what
   actually happens on `endpoint.online()`, the relay WebSocket upgrade, and how
   to troubleshoot a relay by hand with `curl`.

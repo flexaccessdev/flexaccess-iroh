@@ -317,7 +317,32 @@ fn tear_down_runtime_on(
     }
 }
 
-/// What an application decides about every endpoint it builds.
+/// How far an endpoint uses one way of finding endpoints by their id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discovery {
+    /// Not at all.
+    Off,
+    /// Looks peers up, and tells nobody about itself: for a client, which only
+    /// dials out.
+    Lookup,
+    /// Looks peers up and announces itself, so that they can find it by its
+    /// id: for a server.
+    LookupAndPublish,
+}
+
+impl Discovery {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Lookup => "lookup only",
+            Self::LookupAndPublish => "on",
+        }
+    }
+}
+
+/// What an application decides about every endpoint it builds. Each setting
+/// stands alone, and none follows from the [`RelayConfig`] or from another:
+/// every combination builds, and what a program allows is its own policy.
 #[derive(Debug, Clone)]
 pub struct EndpointOptions {
     /// The application's QUIC transport tuning (idle timeout, keep-alive, MTU,
@@ -325,57 +350,53 @@ pub struct EndpointOptions {
     /// product-specific by design — a VPN's datagram path and a proxy's
     /// stream path want different settings.
     pub transport_config: QuicTransportConfig,
-    /// Whether this endpoint announces itself, wherever the endpoint has a
-    /// place to: to n0's pkarr DNS when on the default relays (with custom
-    /// relays internet discovery is off, and nothing is published there), and
-    /// on the local network over mDNS with the `mdns` feature. A server
-    /// publishes so clients can find it by id; a client that only dials out
-    /// does not, and so tells neither n0 nor its local network its endpoint
-    /// id, its addresses or its relay. Finding *other* endpoints does not
-    /// depend on it: an endpoint that does not publish still looks peers up,
-    /// unless it is [`relay_only`](Self::relay_only), which has no address
-    /// lookup at all, over DNS or mDNS.
-    pub publish_address: bool,
-    /// Reach peers **only** through the configured relays: the direct IP
-    /// transports are dropped and no address lookup of any kind (n0 internet
-    /// discovery, mDNS) is added, so nothing can ever produce a direct path.
-    /// A testing and reference mode for a self-hosted relay deployment; only
-    /// meaningful with custom relays (the default relays are rate-limited).
-    pub relay_only: bool,
+    /// Whether the endpoint has IP transports. Without them it reaches peers,
+    /// and is reached, only through relays, whatever the other side allows
+    /// and whatever addresses discovery finds.
+    pub direct_paths: bool,
+    /// iroh *internet* discovery, on n0's public infrastructure: pkarr
+    /// publishing and DNS-based lookup of `_iroh.<endpoint-id>.dns.iroh.link`
+    /// (see <https://docs.iroh.computer/concepts/address-lookup>). What is
+    /// published is the endpoint's id and home relay, not its IP addresses.
+    ///
+    /// Without it a dialer needs the peer's relay from elsewhere: relay hints
+    /// attached to the peer's `EndpointAddr`. iroh sends QUIC Initials to
+    /// every one, so with custom relays, which both sides know, the handshake
+    /// succeeds via whichever relay the peer is homed on. On the default
+    /// relays there is usually nothing to hint with.
+    pub internet_discovery: Discovery,
+    /// mDNS discovery on the local network. Only with the `mdns` feature and
+    /// not on iOS, where it is compiled out; otherwise it is off whatever is
+    /// set here.
+    ///
+    /// An announcement carries the endpoint id, its direct addresses and its
+    /// home relay URL, unauthenticated and to everyone on the local network.
+    /// An endpoint without [`direct_paths`](Self::direct_paths) has no
+    /// addresses to announce, and the mDNS library then takes it for a peer
+    /// that has gone, so nobody finds it; it can still look others up, and
+    /// reaches them through their relay.
+    ///
+    /// While an endpoint with mDNS is open, `local_network` checks whether
+    /// this process can send on the local network and reports a change in the
+    /// log and to `local_network::local_network_status`.
+    pub mdns: Discovery,
 }
 
-/// Create a base endpoint builder with the common configuration.
-///
-/// iroh *internet* discovery (n0 pkarr publishing + DNS-based lookup of
-/// `_iroh.<endpoint-id>.dns.iroh.link`, see
-/// <https://docs.iroh.computer/concepts/address-lookup>) follows the relay
-/// mode, on an endpoint that is not [`EndpointOptions::relay_only`] (see the
-/// end):
-///
-/// - [`RelayConfig::Default`]: the n0 lookup stack is enabled — DNS resolution
-///   is on whether the endpoint publishes or not, and pkarr publishing is
-///   added only when [`EndpointOptions::publish_address`] is set.
-/// - [`RelayConfig::Custom`]: n0 internet discovery is disabled — nothing is
-///   published to or resolved from n0's public infrastructure. Dialers reach
-///   peers through relay hints attached to the peer's `EndpointAddr`: iroh
-///   sends QUIC Initials to every configured relay, so the handshake succeeds
-///   via whichever relay the peer is homed on.
-///
-/// With the `mdns` feature, mDNS local-network discovery is added independent
-/// of the relay mode (except on iOS, where it is compiled out, and on a
-/// relay-only endpoint): every such endpoint looks peers up over it, and only
-/// one with [`EndpointOptions::publish_address`] set announces itself on it.
-/// An mDNS announcement carries the endpoint id, its direct addresses and its
-/// home relay URL, unauthenticated and to everyone on the local network.
-/// While the endpoint is open, `local_network` checks whether this process
-/// can send on the local network and reports a change in the log and to
-/// `local_network::local_network_status`.
-///
-/// [`EndpointOptions::relay_only`] overrides all of that: the IP transports
-/// are cleared and no address lookup at all is added, so the endpoint
-/// neither resolves peers over DNS nor finds them over mDNS, whatever the
-/// relay mode and the `mdns` feature.
+/// Create a base endpoint builder: the relays of `relay_config`, this crate's
+/// TLS provider, and what `options` says.
 pub fn endpoint_builder(relay_config: &RelayConfig, options: EndpointOptions) -> EndpointBuilder {
+    let mdns = if cfg!(all(feature = "mdns", not(target_os = "ios"))) {
+        options.mdns
+    } else {
+        Discovery::Off
+    };
+    info!(
+        "Direct paths: {}; internet discovery: {}; mDNS: {}",
+        if options.direct_paths { "on" } else { "off" },
+        options.internet_discovery.as_str(),
+        mdns.as_str()
+    );
+
     // iroh 1.x requires the crypto provider to be set explicitly on the
     // builder when starting from the `Empty` preset; this crate's requires
     // ML-KEM-1024 on every connection the endpoint accepts.
@@ -384,24 +405,20 @@ pub fn endpoint_builder(relay_config: &RelayConfig, options: EndpointOptions) ->
         .transport_config(options.transport_config)
         .crypto_provider(crate::crypto::crypto_provider());
 
-    if options.relay_only {
-        info!("Relay-only mode: no direct paths and no address lookup");
-        return builder.clear_ip_transports();
+    if !options.direct_paths {
+        builder = builder.clear_ip_transports();
     }
-
-    if relay_config.is_custom() {
-        info!("Internet discovery disabled (custom relays configured)");
-    } else {
-        if options.publish_address {
-            builder = builder.address_lookup(PkarrPublisher::n0_dns());
-        }
+    if options.internet_discovery == Discovery::LookupAndPublish {
+        builder = builder.address_lookup(PkarrPublisher::n0_dns());
+    }
+    if options.internet_discovery != Discovery::Off {
         builder = builder.address_lookup(DnsAddressLookup::n0_dns());
     }
     #[cfg(all(feature = "mdns", not(target_os = "ios")))]
-    {
+    if mdns != Discovery::Off {
         builder = builder.address_lookup(crate::local_network::MonitoredMdns(
             iroh_mdns_address_lookup::MdnsAddressLookup::builder()
-                .advertise(options.publish_address),
+                .advertise(mdns == Discovery::LookupAndPublish),
         ));
     }
 
@@ -557,9 +574,76 @@ mod tests {
     fn relay_only() -> EndpointOptions {
         EndpointOptions {
             transport_config: QuicTransportConfig::default(),
-            publish_address: false,
             // No sockets: the relays here are never reached.
-            relay_only: true,
+            direct_paths: false,
+            internet_discovery: Discovery::Off,
+            mdns: Discovery::Off,
+        }
+    }
+
+    /// mDNS announces the endpoint only when asked to publish, and is not
+    /// there at all when off. Read from the builder, which is never bound:
+    /// binding one that announces would do so on the local network.
+    #[cfg(all(feature = "mdns", not(target_os = "ios")))]
+    #[test]
+    fn mdns_announces_only_when_asked_to_publish() {
+        for (mdns, advertise) in [
+            (Discovery::Off, None),
+            (Discovery::Lookup, Some("advertise: false")),
+            (Discovery::LookupAndPublish, Some("advertise: true")),
+        ] {
+            let options = EndpointOptions {
+                mdns,
+                ..relay_only()
+            };
+            let builder = format!("{:?}", endpoint_builder(&RelayConfig::Default, options));
+            let found: Vec<_> = ["advertise: false", "advertise: true"]
+                .into_iter()
+                .filter(|setting| builder.contains(setting))
+                .collect();
+            assert_eq!(found, Vec::from_iter(advertise), "{mdns:?}: {builder}");
+        }
+    }
+
+    /// Each setting does its own part and no other's, on the default relays
+    /// and on custom ones alike. All but mDNS publishing, which would go out
+    /// on the local network: `mdns_announces_only_when_asked_to_publish`.
+    #[tokio::test]
+    async fn the_settings_do_not_depend_on_each_other() {
+        use Discovery::{Lookup, LookupAndPublish, Off};
+
+        let custom = RelayConfig::from_urls(&["https://relay.example./".to_string()]).unwrap();
+        // Nothing listens there, so an endpoint has no relay to publish.
+        let nowhere: RelayUrl = "http://127.0.0.1:1".parse().unwrap();
+        for config in [RelayConfig::Default, custom] {
+            for direct_paths in [true, false] {
+                // DNS lookup, and pkarr to publish.
+                for (internet_discovery, n0) in [(Off, 0), (Lookup, 1), (LookupAndPublish, 2)] {
+                    for (mdns, local) in [(Off, 0), (Lookup, 1)] {
+                        let options = EndpointOptions {
+                            transport_config: QuicTransportConfig::default(),
+                            direct_paths,
+                            internet_discovery,
+                            mdns,
+                        };
+                        let case = format!("{config:?} {options:?}");
+                        let endpoint = endpoint_builder(&config, options)
+                            .relay_mode(RelayMode::custom([nowhere.clone()]))
+                            .bind()
+                            .await
+                            .unwrap();
+                        let local = if cfg!(all(feature = "mdns", not(target_os = "ios"))) {
+                            local
+                        } else {
+                            0
+                        };
+                        assert_eq!(!endpoint.bound_sockets().is_empty(), direct_paths, "{case}");
+                        let services = endpoint.address_lookup().unwrap().len();
+                        assert_eq!(services, n0 + local, "{case}");
+                        endpoint.close().await;
+                    }
+                }
+            }
         }
     }
 
@@ -593,7 +677,7 @@ mod tests {
         let on = RelayConfig::from_urls(&urls).unwrap();
         let off = on.clone().with_quic_addr_discovery(false).unwrap();
         let ip = EndpointOptions {
-            relay_only: false,
+            direct_paths: true,
             ..relay_only()
         };
         let with_ip = endpoint_builder(&on, ip.clone()).bind().await.unwrap();

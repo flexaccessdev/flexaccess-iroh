@@ -16,8 +16,8 @@ documentation, instead of being ported by hand into every repo.
 
 | Module | Contents |
 |---|---|
-| `relay` | `RelayConfig` (default vs custom relays, which also decides whether n0 internet discovery is on; duplicate custom relays are collapsed, and a single one runs in reduced-redundancy mode, with a startup warning and no failover), the shared relay auth token (sent only over TLS, or to a relay on this machine: a token with a relay URL that is neither `https://` or `wss://`, nor `http://` or `ws://` at a loopback address or `localhost`, is a configuration error), whether the custom relays serve QUIC address discovery, all or none (`with_quic_addr_discovery`, or `from_settings` for the URLs, the token and this setting as an application has them; on by default as in iroh, off for relays behind a Cloudflare Tunnel or another HTTP-only front, which could otherwise delay an endpoint's start by up to iroh's 3 s probe timeout; custom relays only), the per-relay startup probe, run beside the endpoint (fails only when no relay is reachable, and reports which relays did not come online) |
-| `endpoint` | the common endpoint builder and `create_endpoint`, which binds with every relay and returns once the endpoint is online, while the startup probe runs beside it and takes each relay that fails it out of the live relay map (a relay that answers probes but cannot be connected would otherwise be preferred as home relay and keep the endpoint from ever coming online, so every client restarting during such an outage would fail to start) and hands them on for the failover to restore. An endpoint it gives up on, or a relay probe's, is closed with a bounded wait (`close_endpoint`, also for a consumer closing an endpoint on an error exit); a close that outlives the wait, and the probe's own task, keep running and are kept in the caller's `PendingCloses`, which a caller whose runtime ends with its request waits for. `tear_down_runtime` is that wait for a caller that cannot wait without a limit (a session being stopped): it hands the runtime to a thread that runs the teardown on it and keeps it until that is over, and waits for that thread only so long |
+| `relay` | `RelayConfig` (default vs custom relays; duplicate custom relays are collapsed, and a single one runs in reduced-redundancy mode, with a startup warning and no failover), the shared relay auth token (sent only over TLS, or to a relay on this machine: a token with a relay URL that is neither `https://` or `wss://`, nor `http://` or `ws://` at a loopback address or `localhost`, is a configuration error), whether the custom relays serve QUIC address discovery, all or none (`with_quic_addr_discovery`, or `from_settings` for the URLs, the token and this setting as an application has them; on by default as in iroh, off for relays behind a Cloudflare Tunnel or another HTTP-only front, which could otherwise delay an endpoint's start by up to iroh's 3 s probe timeout; custom relays only), the per-relay startup probe, run beside the endpoint (fails only when no relay is reachable, and reports which relays did not come online) |
+| `endpoint` | the common endpoint builder, on which the application sets direct paths, n0 internet discovery and mDNS each on its own (`EndpointOptions`), and `create_endpoint`, which binds with every relay and returns once the endpoint is online, while the startup probe runs beside it and takes each relay that fails it out of the live relay map (a relay that answers probes but cannot be connected would otherwise be preferred as home relay and keep the endpoint from ever coming online, so every client restarting during such an outage would fail to start) and hands them on for the failover to restore. An endpoint it gives up on, or a relay probe's, is closed with a bounded wait (`close_endpoint`, also for a consumer closing an endpoint on an error exit); a close that outlives the wait, and the probe's own task, keep running and are kept in the caller's `PendingCloses`, which a caller whose runtime ends with its request waits for. `tear_down_runtime` is that wait for a caller that cannot wait without a limit (a session being stopped): it hands the runtime to a thread that runs the teardown on it and keeps it until that is over, and waits for that thread only so long |
 | `relay_failover` | the server-side home-relay failover: after 60 s without a connected home relay, take the wedged relay out of the relay map so the forced net report homes the endpoint on another configured relay, in place; put it back once a probe shows it connectable (likewise for relays left out at startup) |
 | `relay_health` (feature `relay-health`) | the on-demand `/healthz` check of the custom relays that status UIs show: unauthenticated, so it confirms a relay is up rather than that the token is accepted, and made under each relay URL's path prefix, where iroh dials the relay |
 | `local_network` (feature `mdns`, not on iOS) | whether this process can send on its local network, checked every 30 s while an endpoint with the mDNS lookup is open: Local Network access turned off on macOS (`AccessDenied`), no network, or reachable; logged once per change, the latest result kept for status views (`local_network_status`). Pairs with the log directive `swarm_discovery::socket=error`, which drops the mDNS crate's line per failed send |
@@ -50,13 +50,13 @@ release can add a variant.
 
 ```toml
 [dependencies]
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.4.2" }
-# or, with mDNS local-network discovery (compiled out on iOS): every endpoint
-# looks peers up over it, and only one that publishes its address announces itself;
-# `local_network` reports whether the process can send on its local network:
-flexaccess-iroh = { git = "...", tag = "v0.4.2", features = ["mdns"] }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.5.0" }
+# or, with mDNS local-network discovery compiled in (never on iOS), for the
+# endpoints whose `EndpointOptions::mdns` turns it on; `local_network` reports
+# whether the process can send on its local network:
+flexaccess-iroh = { git = "...", tag = "v0.5.0", features = ["mdns"] }
 # or, with the custom-relay `/healthz` check for a status view:
-flexaccess-iroh = { git = "...", tag = "v0.4.2", features = ["relay-health"] }
+flexaccess-iroh = { git = "...", tag = "v0.5.0", features = ["relay-health"] }
 ```
 
 The `flexaccess_keys` crate is re-exported so a consumer signs and verifies
@@ -178,11 +178,11 @@ it are on the website: [Relays](https://flexaccess.dev/relays) and
 
 | Document | What it covers |
 |---|---|
-| [relays-and-address-lookup.md](docs/relays-and-address-lookup.md) | default vs custom relays, how that choice also decides n0 internet discovery, relay hints, the relay auth token, the startup probe, relay-only mode — start here |
+| [relays-and-address-lookup.md](docs/relays-and-address-lookup.md) | default vs custom relays, n0 internet discovery and mDNS and how each program sets them, relay hints, the relay auth token, the startup probe, relay-only mode — start here |
 | [relay-failover.md](docs/relay-failover.md) | how a custom-relay server stays reachable when its home relay stops working, and the e2e suite that proves it |
 | [nat-traversal-and-transport.md](docs/nat-traversal-and-transport.md) | what the programs get from `iroh::Endpoint`: hole punching, relay fallback, NAT types, the QUIC/TLS 1.3 stack, performance |
 | [self-hosting.md](docs/self-hosting.md) | development notes on self-hosting a relay: the checks that need a checkout, and the measurements behind [the website's guide](https://flexaccess.dev/relays/self-hosting) |
-| [relay-discovery-findings.md](docs/relay-discovery-findings.md) | the analysis behind tying internet discovery to the relay mode |
+| [relay-discovery-findings.md](docs/relay-discovery-findings.md) | the analysis behind the programs turning internet discovery off with custom relays |
 | [iroh-relay-connection-trace.md](docs/iroh-relay-connection-trace.md) | what happens on `endpoint.online()`, and troubleshooting a relay by hand |
 
 ## Development
@@ -200,6 +200,7 @@ through a product: `run_e2e.sh` covers the auth transcript and connectivity
 (default relays, custom relays, relay-only), `run_relay_failover.sh` covers
 the startup probe and the in-place home-relay failover against two local
 `iroh-relay` instances, fully offline. CI runs the offline suites.
+`run_mdns_lan.sh` covers mDNS between two hosts on one network, on demand.
 
 ```sh
 cargo install iroh-relay --features server   # one-time

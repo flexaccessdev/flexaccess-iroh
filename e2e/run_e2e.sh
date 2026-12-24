@@ -26,6 +26,7 @@
 #
 # Usage:
 #   ./e2e/run_e2e.sh                                   # default relays (internet)
+#   ./e2e/run_e2e.sh --relay-only                      # ... relay paths only
 #   ./e2e/run_e2e.sh --local-relays                    # two local relays, offline
 #   ./e2e/run_e2e.sh --local-relays --relay-only       # ... relay paths only
 #   ./e2e/run_e2e.sh --relay-url URL --relay-url URL   # your own relays
@@ -48,7 +49,7 @@ Options:
                     is reduced-redundancy mode). May be --relay-url=URL.
   --local-relays    Start two local iroh-relay instances and use them.
   --relay-only      Reach the server only through the relays (no direct
-                    paths). Requires custom relays.
+                    paths).
   -h, --help        Show this help and exit.
 USAGE
 }
@@ -74,10 +75,6 @@ if [[ ${#RELAY_URLS[@]} -eq 0 && -n "${RELAY_URL:-}" ]]; then
 fi
 if [[ "$LOCAL_RELAYS" == 1 && ${#RELAY_URLS[@]} -gt 0 ]]; then
     echo "ERROR: --local-relays and --relay-url are exclusive" >&2
-    exit 2
-fi
-if [[ "$RELAY_ONLY" == 1 && "$LOCAL_RELAYS" == 0 && ${#RELAY_URLS[@]} -eq 0 ]]; then
-    echo "ERROR: --relay-only requires custom relays (--relay-url or --local-relays)" >&2
     exit 2
 fi
 

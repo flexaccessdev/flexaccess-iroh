@@ -10,20 +10,22 @@ with each tool's settings, is on the website:
 [Relays](https://flexaccess.dev/relays).
 
 The default-vs-custom distinction is resolved **once**, at config time, into a
-`RelayConfig` enum — `Default` vs `Custom` — and it selects **both** which relay
-map iroh uses **and** whether iroh internet discovery (n0 pkarr publish + DNS
-lookup) is enabled. Discovery is *not* independently configurable; it strictly
-follows the relay mode: on for the default relays, off for custom relays.
+`RelayConfig` enum — `Default` vs `Custom` — which selects the relay map iroh
+uses. All three programs let it decide iroh internet discovery (n0 pkarr publish
++ DNS lookup) too: on for the default relays, off for custom relays. None of
+them exposes that as a setting.
 
 | | Relay map | n0 pkarr publish | n0 DNS lookup | How the dialer finds the peer |
 |---|---|---|---|---|
 | **Default** | n0 public relays | with persistent identity only | yes | resolve the published record by endpoint ID |
 | **Custom** | configured relays | never | never | relay hints attached to the peer's `EndpointAddr` |
 
-Whether an endpoint publishes at all is the program's call
-(`EndpointOptions::publish_address`): a server with a persistent identity does,
-a client that only dials out never advertises its ephemeral id. The same
-setting decides whether the endpoint announces itself over [mDNS](#mdns).
+The crate ties none of this together: `EndpointOptions` has a setting each for
+direct paths (`direct_paths`), n0 discovery (`internet_discovery`) and mDNS
+(`mdns`), every combination of them builds with either kind of relays, and the
+table is what the three programs set. Each kind of discovery is off, lookup
+only, or lookup and publish: a server with a persistent identity publishes, a
+client that only dials out never advertises its ephemeral id.
 
 mDNS is deliberately left out of that table: unlike the n0 lookup stack it does
 **not** follow the relay mode, and it is the one piece of address lookup the
@@ -62,7 +64,7 @@ itself.
 
 ## Custom relays
 
-Internet discovery is **disabled** — nothing is published to or resolved from
+The programs turn internet discovery **off** — nothing is published to or resolved from
 n0's `dns.iroh.link`. Instead the dialer attaches every configured relay URL to
 the peer's `EndpointAddr` as transport-address hints. iroh sends QUIC Initials to
 every configured relay, so the handshake succeeds via whichever relay the peer is
@@ -97,13 +99,14 @@ failure-mode caveats, and the e2e verification.
 ## mDNS
 
 mDNS local-network discovery is independent of the relay mode: where it is
-enabled at all, it stays on in **both** default and custom mode. It is the
-crate's `mdns` feature (which the crate itself compiles out on iOS), and unlike
+enabled at all, it stays on in **both** default and custom mode. It takes the
+crate's `mdns` feature (which the crate itself compiles out on iOS) and
+`EndpointOptions::mdns`, and unlike
 the rest of the lookup stack it is not uniform across the three programs:
 
 | Repo | mDNS |
 |---|---|
-| [tunnel-rs] | on in both relay modes; **disabled under `--relay-only`**, which drops every address lookup |
+| [tunnel-rs] | on in both relay modes; **off under `--relay-only`** |
 | [ezvpn] | **never enabled** — the `mdns` feature is off |
 | [flextunnel] | on in both relay modes; **compiled out on iOS**, where raw multicast needs the `com.apple.developer.networking.multicast` entitlement |
 
@@ -111,7 +114,7 @@ So the only place mDNS is switched off *by mode* is tunnel-rs's relay-only mode
 (see below); everywhere else it is a fixed per-program property.
 
 Where it is on, every endpoint **looks peers up** over mDNS, but only one built
-with `EndpointOptions::publish_address` **announces itself**: a server does, a
+with `Discovery::LookupAndPublish` **announces itself**: a server does, a
 client that only dials out does not. An mDNS announcement is unauthenticated
 and goes to everyone on the local network, and it carries the endpoint id, its
 direct addresses and its home relay URL, so a client that announced itself
@@ -266,7 +269,7 @@ In these two setups, leaving QAD on costs nothing on relays that all serve it,
 and the full timeout on relays where none does. Other mixes fall between, as
 above.
 
-A relay-only endpoint (`EndpointOptions::relay_only`) has no IP transports,
+A relay-only endpoint (`EndpointOptions::direct_paths` off) has no IP transports,
 so iroh never probes QAD on it whatever the setting.
 
 ## Custom relay validation: the per-relay startup probe
@@ -378,12 +381,25 @@ auth-rejecting relay.
 
 ## Relay-only mode
 
-Relay-only (`EndpointOptions::relay_only`) drops the direct IP transports and
-every address lookup (including mDNS) on the *real* endpoint, so it is
-reachable only over the configured relays. It requires a custom relay set — the
-rate-limited default relays cannot serve it. Because a relay-only dialer tries
-the relays one at a time, `RelayConfig` keeps the configured order (deduping
-only exact repeats): the first URL is the preferred relay.
+Relay-only (`EndpointOptions::direct_paths` off) drops the direct IP transports
+on the *real* endpoint, so it is reachable only over relays. One side is
+enough: a client with direct paths allowed still reaches a relay-only server
+through a relay.
+
+It changes nothing about how peers are found, which is as the program sets it.
+On the default relays a relay-only server has to keep internet discovery on, or
+no client learns which relay it is on. Over mDNS it cannot be found at all: it
+does announce its home relay URL, but the mDNS library takes an announcement
+without IP addresses for a peer that has gone. A relay-only client can still
+look up a server that has direct paths, and reaches it through the relay it
+announces. `e2e/run_mdns_lan.sh` checks both between two hosts.
+
+It works with either kind of relays. The default relays are rate-limited, so
+they do for a check that the relay path works and not for real traffic; whether
+to allow them is each program's policy, and tunnel-rs's `--relay-only` requires
+custom relays. Because its relay-only dialer tries the relays one at a time,
+`RelayConfig` keeps the configured order (deduping only exact repeats): the
+first URL is the preferred relay.
 
 **[tunnel-rs] is the reference program for relay-only setup.** It is the only one
 of the three that exposes relay-only as a first-class user-facing mode
@@ -393,8 +409,8 @@ per-relay failover dial path. The fully offline two-relay e2e suites for the
 relay layer itself live with the crate (`e2e/` in [flexaccess-iroh], see
 [relay-failover.md](relay-failover.md#verification)). Use tunnel-rs to
 validate a self-hosted relay end to end before pointing other programs at it —
-see [self-hosting.md](self-hosting.md). ezvpn and flextunnel keep
-`clear_ip_transports()` only inside the startup probe described above.
+see [self-hosting.md](self-hosting.md). ezvpn has it on the server alone, for
+testing (`server start --relay-only`), and flextunnel does not expose it.
 
 ## Connect path
 

@@ -70,17 +70,14 @@ pub fn online_timeout(relay_config: &RelayConfig, endpoint: &Endpoint) -> Durati
 
 /// Relay configuration, resolved once from the raw config strings.
 ///
-/// This is the single source of the default-vs-custom distinction. It selects
-/// both which relay map iroh uses **and** whether iroh *internet* discovery is
-/// enabled: [`Default`](Self::Default) uses the n0 relays with the n0 lookup
-/// stack (pkarr publishing + DNS resolution of the peer's home relay — see
-/// <https://docs.iroh.computer/concepts/address-lookup>), while
-/// [`Custom`](Self::Custom) uses the configured relays with n0 internet
-/// discovery disabled (dialers use relay hints instead). mDNS local-network
-/// discovery is independent of this choice (see the `mdns` feature).
+/// This is the single source of the default-vs-custom distinction, and
+/// selects which relay map iroh uses. How peers are found is a separate
+/// choice of the application's (see [`crate::endpoint::EndpointOptions`]); one
+/// that wants internet discovery on the default relays only asks
+/// [`Self::is_custom`].
 #[derive(Clone, PartialEq, Eq, Default)]
 pub enum RelayConfig {
-    /// iroh's default relay map, with n0 address lookup.
+    /// iroh's default relay map: n0's public relays.
     #[default]
     Default,
     /// Custom relay set (parsed, deduped, in configured order), never empty.
