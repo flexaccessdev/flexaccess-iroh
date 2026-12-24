@@ -581,10 +581,35 @@ mod tests {
         }
     }
 
+    /// mDNS announces the endpoint only when asked to publish, and is not
+    /// there at all when off. Read from the builder, which is never bound:
+    /// binding one that announces would do so on the local network.
+    #[cfg(all(feature = "mdns", not(target_os = "ios")))]
+    #[test]
+    fn mdns_announces_only_when_asked_to_publish() {
+        for (mdns, advertise) in [
+            (Discovery::Off, None),
+            (Discovery::Lookup, Some("advertise: false")),
+            (Discovery::LookupAndPublish, Some("advertise: true")),
+        ] {
+            let options = EndpointOptions {
+                mdns,
+                ..relay_only()
+            };
+            let builder = format!("{:?}", endpoint_builder(&RelayConfig::Default, options));
+            let found: Vec<_> = ["advertise: false", "advertise: true"]
+                .into_iter()
+                .filter(|setting| builder.contains(setting))
+                .collect();
+            assert_eq!(found, Vec::from_iter(advertise), "{mdns:?}: {builder}");
+        }
+    }
+
     /// Each setting does its own part and no other's, on the default relays
-    /// and on custom ones alike.
+    /// and on custom ones alike. All but mDNS publishing, which would go out
+    /// on the local network: `mdns_announces_only_when_asked_to_publish`.
     #[tokio::test]
-    async fn every_combination_of_the_settings_builds_as_asked() {
+    async fn the_settings_do_not_depend_on_each_other() {
         use Discovery::{Lookup, LookupAndPublish, Off};
 
         let custom = RelayConfig::from_urls(&["https://relay.example./".to_string()]).unwrap();
@@ -594,8 +619,6 @@ mod tests {
             for direct_paths in [true, false] {
                 // DNS lookup, and pkarr to publish.
                 for (internet_discovery, n0) in [(Off, 0), (Lookup, 1), (LookupAndPublish, 2)] {
-                    // One service, which announces or does not. None announces
-                    // here: that would go out on the local network.
                     for (mdns, local) in [(Off, 0), (Lookup, 1)] {
                         let options = EndpointOptions {
                             transport_config: QuicTransportConfig::default(),
